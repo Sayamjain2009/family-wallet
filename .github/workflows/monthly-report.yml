@@ -1,0 +1,33 @@
+name: Monthly report
+on:
+  schedule:
+    - cron: "30 2 1 * *"   # 1st of every month, about 8:00 AM India time
+  workflow_dispatch:        # lets you press "Run workflow" to test
+    inputs:
+      month:
+        description: "Optional month to send, like 2026-11 (blank = last month)"
+        required: false
+      delete:
+        description: "Type yes to ALSO permanently delete finished entries (default: no)"
+        required: false
+        default: "no"
+jobs:
+  send:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm install nodemailer
+      - run: node report.js
+        env:
+          TZ: Asia/Kolkata
+          MONTH: ${{ github.event.inputs.month }}
+          DELETE_NOW: ${{ github.event_name == 'schedule' && secrets.AUTO_DELETE || github.event.inputs.delete }}
+          FB_API_KEY: ${{ secrets.FB_API_KEY }}
+          FB_PROJECT_ID: ${{ secrets.FB_PROJECT_ID }}
+          FAMILY_EMAIL: ${{ secrets.FAMILY_EMAIL }}
+          FAMILY_PASSWORD: ${{ secrets.FAMILY_PASSWORD }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
