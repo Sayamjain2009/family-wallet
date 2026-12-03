@@ -73,7 +73,6 @@ const num=v=>Math.max(0,parseFloat(v)||0);
 const A={
  addMember(){ask("Add family member",[{k:"name",l:"Name"},{k:"pin",l:"Password for this person",t:"password"},{k:"role",l:"Role",o:[{v:"member",t:"Member"},{v:"father",t:"Father (head, adds money)"},{v:"mother",t:"Mother (confirms money)"}]}],async o=>addMem({name:o.name.trim(),role:o.role,pin:await sha(o.pin)}))},
  resetPw(id){ask("New password for "+mem(id).name,[{k:"pin",l:"New password",t:"password"}],async o=>fdb.collection("members").doc(id).update({pin:await sha(o.pin)}))},
- setEmail(id){ask("Email for "+mem(id).name,[{k:"email",l:"Email address (reports are sent here)",t:"email",v:mem(id).email||""}],o=>fdb.collection("members").doc(id).update({email:o.email.trim()}))},
  async delMonth(){
   const del=events.filter(closedEv),real=del.filter(e=>e.type!=="carry");
   if(!real.length)return alert("Nothing finished to delete up to "+mlabel()+".");
@@ -85,10 +84,10 @@ const A={
  },
  async delAll(){
   if(!events.length)return alert("Nothing to delete.");
-  const t=prompt("This deletes ALL "+events.length+" entries (money added, expenses, requests, borrowings) for everyone. Family members and passwords are kept.\nA CSV copy downloads first. This cannot be undone.\n\nType DELETE to confirm.");
+  const t=prompt("This deletes ALL "+events.length+" entries (money added, expenses, requests, borrowings) for everyone.\nThe pool balance of "+inr(poolOf(events))+" is kept and carried forward. Money held by members, pending items and borrowing records are erased. Family members and passwords are kept.\nA CSV copy downloads first. This cannot be undone.\n\nType DELETE to confirm.");
   if(t!=="DELETE")return;
   dlCsv(events,"family-wallet-all-deleted.csv");
-  try{await wipe([...events],false);alert("Everything deleted.")}catch(e){alert("Delete failed: "+e.message)}
+  try{await wipe([...events],true,"Balance carried forward after everything was deleted");alert("Everything deleted. The pool balance was carried forward.")}catch(e){alert("Delete failed: "+e.message)}
  },
  clearPool(){
   const bal=pool();if(bal<=0)return alert("The pool is already empty.");
@@ -147,7 +146,7 @@ function borrowed(){
   return `<h2>Total to give back</h2>${Object.keys(src).map(k=>`<div class="card item"><b>${esc(k)}</b><span class="${src[k]>0?"pend":"ok"}"><b>${inr(src[k])}</b></span></div>`).join("")||'<div class="card mu">Nothing borrowed.</div>'}
   <h2>Details</h2>${B.map(b=>`<div class="card item"><span><b>${esc(mem(b.member).name)}</b> borrowed ${inr(b.amount)} from ${esc(b.source)}<br><span class="mu">${dt(b.ts)} · ${esc(b.reason)} · repaid ${inr(b.repaid)} · owed ${inr(owed(b))}</span></span>${role()==="father"&&owed(b)>0?`<button class="s p" onclick="A.repay('${b.id}')">Record repayment</button>`:""}</div>`).join("")}`;
 }
-function people(){return `<h2>Family members</h2>${members.map(m=>`<div class="card item"><b>${esc(m.name)}</b><span><span class="tag">${m.role}</span> ${role()==="father"?`<button class="s" onclick="A.resetPw('${m.id}')">Reset password</button>${m.role==="father"?`<button class="s" onclick="A.setEmail('${m.id}')">${m.email?"Change":"Set"} email</button>`:""}`:""}</span></div>`).join("")||'<div class="card mu">Add yourself and your family to start.</div>'}<button class="p" onclick="A.addMember()">+ Add member</button>
+function people(){return `<h2>Family members</h2>${members.map(m=>`<div class="card item"><b>${esc(m.name)}</b><span><span class="tag">${m.role}</span> ${role()==="father"?`<button class="s" onclick="A.resetPw('${m.id}')">Reset password</button>`:""}</span></div>`).join("")||'<div class="card mu">Add yourself and your family to start.</div>'}<button class="p" onclick="A.addMember()">+ Add member</button>
   <p class="mu">Alerts appear inside the app under "Needs attention" for the selected person. Everyone sees the same live data.</p>`}
 const ym=t=>{const d=new Date(t);return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")};
 let rm=ym(Date.now());
@@ -162,20 +161,6 @@ function repData(){
   by("borrow").forEach(b=>ow[b.source]=(ow[b.source]||0)+owed(b));
   const per=members.map(m=>{const x=T.filter(t=>t.member===m.id);return[m.name,sum(x,t=>t.amount),sum(x,t=>t.spent),sum(x,hand)]}).filter(r=>r[1]);
   return{added,ret,cat,bs,ow,per,taken:sum(T,t=>t.amount),spent:sum(T,t=>t.spent),T,B};
-}
-function reportText(){
-  const d=repData(),L=["Family Wallet report: "+mlabel(),"",
-  "Money added (confirmed): "+inr(d.added),"Money taken: "+inr(d.taken),"Spent: "+inr(d.spent),"Returned to pool (confirmed): "+inr(d.ret),"Pool balance now: "+inr(pool()),"","Spent by purpose:"];
-  Object.entries(d.cat).forEach(([k,v])=>L.push("- "+k+": "+inr(v)));
-  L.push("","By person (taken / spent / in hand):");d.per.forEach(r=>L.push("- "+r[0]+": "+inr(r[1])+" / "+inr(r[2])+" / "+inr(r[3])));
-  L.push("","Borrowed this month:");Object.entries(d.bs).forEach(([k,v])=>L.push("- "+k+": "+inr(v)));
-  L.push("","Still to give back (all time):");Object.entries(d.ow).forEach(([k,v])=>v>0&&L.push("- "+k+": "+inr(v)));
-  return L.join("\n");
-}
-function mailReport(){
-  const f=members.find(m=>m.role==="father"&&m.email);
-  if(!f)return alert("Father's email is not set. Open the People tab and tap 'Set email' next to Father.");
-  location.href="mailto:"+f.email+"?subject="+encodeURIComponent("Family Wallet report: "+mlabel())+"&body="+encodeURIComponent(reportText());
 }
 const poolOf=ev=>sum(ev.filter(x=>x.type==="topup"&&x.status==="confirmed"),x=>x.amount)-sum(ev.filter(x=>x.type==="take"),t=>t.amount)+sum(ev.filter(x=>x.type==="take"),t=>sum(rets(t).filter(r=>r.s==="confirmed"),r=>r.amt))+sum(ev.filter(x=>x.type==="carry"),x=>x.amount);
 const closedEv=e=>{
@@ -192,23 +177,23 @@ function dlCsv(list,name){
   const rows=["Date,Type,Person,Amount,Purpose or source,Spent,Returned,Status or repaid"].concat([...list].sort((a,b)=>a.ts-b.ts).map(e=>[new Date(e.ts).toLocaleDateString("en-IN"),e.type,mem(e.member||e.by||e.from).name,e.amount/DIV,e.purpose||e.source||e.reason||e.note||"",e.type==="take"?(e.spent||0)/DIV:"",e.type==="take"?sum(rets(e),x=>x.amt)/DIV:"",e.type==="borrow"?(e.repaid||0)/DIV:(e.status||"")].map(q).join(",")));
   const a=document.createElement("a");a.href=URL.createObjectURL(new Blob(["\ufeff"+rows.join("\n")],{type:"text/csv"}));a.download=name;document.body.appendChild(a);a.click();a.remove();
 }
-async function wipe(list,addCarry){
+async function wipe(list,addCarry,note){
   for(let i=0;i<list.length;i+=400){
     const part=list.slice(i,i+400),b=fdb.batch();
-    if(addCarry){const d=poolOf(part);if(Math.abs(d)>1e-9)b.set(fdb.collection("events").doc(uid()),{type:"carry",amount:d,ts:Date.now(),note:"Carried forward after "+mlabel()})}
+    if(addCarry){const d=poolOf(part);if(Math.abs(d)>1e-9)b.set(fdb.collection("events").doc(uid()),{type:"carry",amount:d,ts:Date.now(),note:note||"Carried forward after "+mlabel()})}
     part.forEach(e=>b.delete(fdb.collection("events").doc(e.id)));
     await b.commit();
   }
 }
 function report(){
   const d=repData(),rows=o=>Object.entries(o).map(([k,v])=>`<tr><td>${esc(k)}</td><td>${inr(v)}</td></tr>`).join("")||'<tr><td class="mu">None</td><td></td></tr>';
-  return `<div class="row noprint"><input type="month" value="${rm}" style="width:auto" onchange="rm=this.value||rm;draw()"><button class="p" onclick="mailReport()">Email to Father</button><button onclick="window.print()">Print / Save PDF</button></div>
+  return `<div class="row noprint"><input type="month" value="${rm}" style="width:auto" onchange="rm=this.value||rm;draw()"><button onclick="window.print()">Print / Save PDF</button></div>
   <h2>Report: ${esc(mlabel())}</h2>
   <div class="card tw"><table><tr><td>Money added (confirmed)</td><td>${inr(d.added)}</td></tr><tr><td>Money taken</td><td>${inr(d.taken)}</td></tr><tr><td>Spent</td><td>${inr(d.spent)}</td></tr><tr><td>Returned to pool (confirmed)</td><td>${inr(d.ret)}</td></tr><tr><td><b>Pool balance now</b></td><td><b>${inr(pool())}</b></td></tr></table></div>
   <h2>Spent by purpose</h2><div class="card tw"><table>${rows(d.cat)}</table></div>
   <h2>By person</h2><div class="card tw"><table><tr><th>Name</th><th>Taken</th><th>Spent</th><th>In hand</th></tr>${d.per.map(r=>`<tr><td>${esc(r[0])}</td><td>${inr(r[1])}</td><td>${inr(r[2])}</td><td>${inr(r[3])}</td></tr>`).join("")||'<tr><td class="mu">No entries</td><td></td><td></td><td></td></tr>'}</table></div>
   <h2>Borrowed this month</h2><div class="card tw"><table>${rows(d.bs)}</table></div>
-  <h2>Still to give back (all time)</h2><div class="card tw"><table>${rows(Object.fromEntries(Object.entries(d.ow).filter(e=>e[1]>0)))}</table></div>`+(role()==="father"?`<h2 class="noprint">Delete data (Father only)</h2><div class="card noprint"><p class="mu">Deleting removes data from the database, so it disappears on every phone at once. A CSV copy downloads to this device first. Copies already emailed or downloaded earlier are not removed.</p><div class="row"><button onclick="A.delMonth()">Delete finished entries up to ${esc(mlabel())}</button><button style="color:var(--er)" onclick="A.delAll()">Delete everything</button></div><p class="mu">"Finished entries" keeps the pool balance, money still in hand, pending items and unpaid borrowings. "Delete everything" removes all entries and resets the pool to zero. Members and passwords stay.</p></div>`:"");
+  <h2>Still to give back (all time)</h2><div class="card tw"><table>${rows(Object.fromEntries(Object.entries(d.ow).filter(e=>e[1]>0)))}</table></div>`+(role()==="father"?`<h2 class="noprint">Delete data (Father only)</h2><div class="card noprint"><p class="mu">Deleting removes data from the database, so it disappears on every phone at once. A CSV copy downloads to this device first. Copies already emailed or downloaded earlier are not removed.</p><div class="row"><button onclick="A.delMonth()">Delete finished entries up to ${esc(mlabel())}</button><button style="color:var(--er)" onclick="A.delAll()">Delete everything</button></div><p class="mu">"Finished entries" keeps the pool balance, money still in hand, pending items and unpaid borrowings. "Delete everything" removes all entries but still carries the pool balance forward, so the balance does not change. Money held by members and borrowing records are erased. Members and passwords stay.</p></div>`:"");
 }
 function draw(){
   if(!meId||!members.find(m=>m.id===meId)){memberLogin();return}
