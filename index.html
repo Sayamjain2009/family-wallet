@@ -74,6 +74,22 @@ const A={
  addMember(){ask("Add family member",[{k:"name",l:"Name"},{k:"pin",l:"Password for this person",t:"password"},{k:"role",l:"Role",o:[{v:"member",t:"Member"},{v:"father",t:"Father (head, adds money)"},{v:"mother",t:"Mother (confirms money)"}]}],async o=>addMem({name:o.name.trim(),role:o.role,pin:await sha(o.pin)}))},
  resetPw(id){ask("New password for "+mem(id).name,[{k:"pin",l:"New password",t:"password"}],async o=>fdb.collection("members").doc(id).update({pin:await sha(o.pin)}))},
  setEmail(id){ask("Email for "+mem(id).name,[{k:"email",l:"Email address (reports are sent here)",t:"email",v:mem(id).email||""}],o=>fdb.collection("members").doc(id).update({email:o.email.trim()}))},
+ async delMonth(){
+  const del=events.filter(closedEv),real=del.filter(e=>e.type!=="carry");
+  if(!real.length)return alert("Nothing finished to delete up to "+mlabel()+".");
+  if(!confirm("Permanently delete "+real.length+" finished entries up to "+mlabel()+"?\n\nA CSV copy downloads first. The pool balance stays the same. Money in hand, pending items and unpaid borrowings are kept.\n\nThis cannot be undone."))return;
+  const kept=events.filter(e=>!del.includes(e));
+  if(Math.abs(poolOf([...kept,{type:"carry",amount:poolOf(del)}])-poolOf(events))>1e-6)return alert("Safety check failed. Nothing was deleted.");
+  dlCsv(real,"family-wallet-"+rm+"-deleted.csv");
+  try{await wipe(del,true);alert("Deleted. Everyone's app is updated.")}catch(e){alert("Delete failed: "+e.message)}
+ },
+ async delAll(){
+  if(!events.length)return alert("Nothing to delete.");
+  const t=prompt("This deletes ALL "+events.length+" entries (money added, expenses, requests, borrowings) for everyone. Family members and passwords are kept.\nA CSV copy downloads first. This cannot be undone.\n\nType DELETE to confirm.");
+  if(t!=="DELETE")return;
+  dlCsv(events,"family-wallet-all-deleted.csv");
+  try{await wipe([...events],false);alert("Everything deleted.")}catch(e){alert("Delete failed: "+e.message)}
+ },
  clearPool(){
   const bal=pool();if(bal<=0)return alert("The pool is already empty.");
   ask("Clear the pool ("+inr(bal)+")",[{k:"note",l:"Reason (for example: money taken back by Father)"}],o=>{
@@ -161,6 +177,29 @@ function mailReport(){
   if(!f)return alert("Father's email is not set. Open the People tab and tap 'Set email' next to Father.");
   location.href="mailto:"+f.email+"?subject="+encodeURIComponent("Family Wallet report: "+mlabel())+"&body="+encodeURIComponent(reportText());
 }
+const poolOf=ev=>sum(ev.filter(x=>x.type==="topup"&&x.status==="confirmed"),x=>x.amount)-sum(ev.filter(x=>x.type==="take"),t=>t.amount)+sum(ev.filter(x=>x.type==="take"),t=>sum(rets(t).filter(r=>r.s==="confirmed"),r=>r.amt))+sum(ev.filter(x=>x.type==="carry"),x=>x.amount);
+const closedEv=e=>{
+  if(e.type==="carry")return true;
+  if(ym(e.ts)>rm)return false;
+  if(e.type==="topup")return e.status==="confirmed"||e.status==="cancelled";
+  if(e.type==="take")return Math.abs(hand(e))<1e-9&&rets(e).every(x=>x.s!=="pending");
+  if(e.type==="request")return e.status==="done";
+  if(e.type==="borrow")return owed(e)<=1e-9;
+  return false;
+};
+function dlCsv(list,name){
+  const q=v=>'"'+String(v??"").replace(/"/g,'""')+'"';
+  const rows=["Date,Type,Person,Amount,Purpose or source,Spent,Returned,Status or repaid"].concat([...list].sort((a,b)=>a.ts-b.ts).map(e=>[new Date(e.ts).toLocaleDateString("en-IN"),e.type,mem(e.member||e.by||e.from).name,e.amount/DIV,e.purpose||e.source||e.reason||e.note||"",e.type==="take"?(e.spent||0)/DIV:"",e.type==="take"?sum(rets(e),x=>x.amt)/DIV:"",e.type==="borrow"?(e.repaid||0)/DIV:(e.status||"")].map(q).join(",")));
+  const a=document.createElement("a");a.href=URL.createObjectURL(new Blob(["\ufeff"+rows.join("\n")],{type:"text/csv"}));a.download=name;document.body.appendChild(a);a.click();a.remove();
+}
+async function wipe(list,addCarry){
+  for(let i=0;i<list.length;i+=400){
+    const part=list.slice(i,i+400),b=fdb.batch();
+    if(addCarry){const d=poolOf(part);if(Math.abs(d)>1e-9)b.set(fdb.collection("events").doc(uid()),{type:"carry",amount:d,ts:Date.now(),note:"Carried forward after "+mlabel()})}
+    part.forEach(e=>b.delete(fdb.collection("events").doc(e.id)));
+    await b.commit();
+  }
+}
 function report(){
   const d=repData(),rows=o=>Object.entries(o).map(([k,v])=>`<tr><td>${esc(k)}</td><td>${inr(v)}</td></tr>`).join("")||'<tr><td class="mu">None</td><td></td></tr>';
   return `<div class="row noprint"><input type="month" value="${rm}" style="width:auto" onchange="rm=this.value||rm;draw()"><button class="p" onclick="mailReport()">Email to Father</button><button onclick="window.print()">Print / Save PDF</button></div>
@@ -169,7 +208,7 @@ function report(){
   <h2>Spent by purpose</h2><div class="card tw"><table>${rows(d.cat)}</table></div>
   <h2>By person</h2><div class="card tw"><table><tr><th>Name</th><th>Taken</th><th>Spent</th><th>In hand</th></tr>${d.per.map(r=>`<tr><td>${esc(r[0])}</td><td>${inr(r[1])}</td><td>${inr(r[2])}</td><td>${inr(r[3])}</td></tr>`).join("")||'<tr><td class="mu">No entries</td><td></td><td></td><td></td></tr>'}</table></div>
   <h2>Borrowed this month</h2><div class="card tw"><table>${rows(d.bs)}</table></div>
-  <h2>Still to give back (all time)</h2><div class="card tw"><table>${rows(Object.fromEntries(Object.entries(d.ow).filter(e=>e[1]>0)))}</table></div>`;
+  <h2>Still to give back (all time)</h2><div class="card tw"><table>${rows(Object.fromEntries(Object.entries(d.ow).filter(e=>e[1]>0)))}</table></div>`+(role()==="father"?`<h2 class="noprint">Delete data (Father only)</h2><div class="card noprint"><p class="mu">Deleting removes data from the database, so it disappears on every phone at once. A CSV copy downloads to this device first. Copies already emailed or downloaded earlier are not removed.</p><div class="row"><button onclick="A.delMonth()">Delete finished entries up to ${esc(mlabel())}</button><button style="color:var(--er)" onclick="A.delAll()">Delete everything</button></div><p class="mu">"Finished entries" keeps the pool balance, money still in hand, pending items and unpaid borrowings. "Delete everything" removes all entries and resets the pool to zero. Members and passwords stay.</p></div>`:"");
 }
 function draw(){
   if(!meId||!members.find(m=>m.id===meId)){memberLogin();return}
@@ -197,7 +236,7 @@ async function doMember(){
 }
 
 // ===== PASTE YOUR FIREBASE SETTINGS HERE (see README) =====
-const FB={apiKey:"AIzaSyCl0vQan3s5wZEQKMblNEfJ_HydmpFuSpw",authDomain:"family-wallet-317c0.firebaseapp.com",projectId:"family-wallet-317c0",appId:"1:775772125817:web:796a2ccc67e5b1b48f72a8"};
+cconst FB={apiKey:"AIzaSyCl0vQan3s5wZEQKMblNEfJ_HydmpFuSpw",authDomain:"family-wallet-317c0.firebaseapp.com",projectId:"family-wallet-317c0",appId:"1:775772125817:web:796a2ccc67e5b1b48f72a8"};
 const FAMILY_EMAIL="family@wallet.example.com"; // the login you create in Firebase
 // ==========================================================
 let fbAuth,fdb,unsub=[];
