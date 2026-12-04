@@ -84,18 +84,28 @@ const A={
  async delMonth(){
   const del=events.filter(closedEv),real=del.filter(e=>e.type!=="carry");
   if(!real.length)return alert("Nothing finished to delete up to "+mlabel()+".");
-  if(!confirm("Permanently delete "+real.length+" finished entries up to "+mlabel()+"?\n\nA CSV copy downloads first. The pool balance stays the same. Money in hand, pending items and unpaid borrowings are kept.\n\nThis cannot be undone."))return;
   const kept=events.filter(e=>!del.includes(e));
   if(Math.abs(poolOf([...kept,{type:"carry",amount:poolOf(del)}])-poolOf(events))>1e-6)return alert("Safety check failed. Nothing was deleted.");
-  dlCsv(real,"family-wallet-"+rm+"-deleted.csv");
-  try{await wipe(del,true);alert("Deleted. Everyone's app is updated.")}catch(e){alert("Delete failed: "+e.message)}
+  confirmPw("Delete "+real.length+" finished entries up to "+mlabel()+". The pool balance stays the same. Money in hand, pending items and unpaid borrowings are kept. This cannot be undone.",async()=>{
+    try{await wipe(del,true);alert("Deleted. Everyone's app is updated.")}catch(e){alert("Delete failed: "+e.message)}});
+ },
+ async delData(){
+  if(!events.length)return alert("Nothing to delete.");
+  confirmPw("Delete ALL data, including the pool balance of "+inr(poolOf(events))+". The pool becomes zero. Family members and passwords stay. This cannot be undone.",async()=>{
+    try{await wipe([...events],false);alert("All data deleted. The pool is now zero.")}catch(e){alert("Delete failed: "+e.message)}});
+ },
+  changePw(){
+  ask("Change my password",[{k:"old",l:"Current password",t:"password"},{k:"n1",l:"New password (at least 6 characters)",t:"password"},{k:"n2",l:"New password again",t:"password"}],async o=>{
+   const m=mem(meId);
+   if(m.pin&&await sha(o.old)!==m.pin)return alert("Your current password is wrong.");
+   if(o.n1!==o.n2)return alert("The two new passwords do not match.");
+   if(o.n1.length<6)return alert("Please use at least 6 characters.");
+   await fdb.collection("members").doc(meId).update({pin:await sha(o.n1)});alert("Password changed.")})
  },
  async delAll(){
   if(!events.length)return alert("Nothing to delete.");
-  const t=prompt("This deletes ALL "+events.length+" entries (money added, expenses, requests, borrowings) for everyone.\nThe pool balance of "+inr(poolOf(events))+" is kept and carried forward. Money held by members, pending items and borrowing records are erased. Family members and passwords are kept.\nA CSV copy downloads first. This cannot be undone.\n\nType DELETE to confirm.");
-  if(t!=="DELETE")return;
-  dlCsv(events,"family-wallet-all-deleted.csv");
-  try{await wipe([...events],true,"Balance carried forward after everything was deleted");alert("Everything deleted. The pool balance was carried forward.")}catch(e){alert("Delete failed: "+e.message)}
+  confirmPw("Delete ALL "+events.length+" entries. The pool balance of "+inr(poolOf(events))+" is kept and carried forward. Money held by members, pending items and borrowing records are erased. This cannot be undone.",async()=>{
+    try{await wipe([...events],true,"Balance carried forward after everything was deleted");alert("Everything deleted. The pool balance was carried forward.")}catch(e){alert("Delete failed: "+e.message)}});
  },
  clearPool(){
   const bal=pool();if(bal<=0)return alert("The pool is already empty.");
@@ -196,10 +206,13 @@ const closedEv=e=>{
   if(e.type==="borrow")return owed(e)<=1e-9;
   return false;
 };
-function dlCsv(list,name){
-  const q=v=>'"'+String(v??"").replace(/"/g,'""')+'"';
-  const rows=["Date,Type,Person,Amount,Purpose or source,Spent,Returned,Status or repaid"].concat([...list].sort((a,b)=>a.ts-b.ts).map(e=>[new Date(e.ts).toLocaleDateString("en-IN"),e.type,mem(e.member||e.by||e.from).name,e.amount/DIV,e.purpose||e.source||e.reason||e.note||"",e.type==="take"?(e.spent||0)/DIV:"",e.type==="take"?sum(rets(e),x=>x.amt)/DIV:"",e.type==="borrow"?(e.repaid||0)/DIV:(e.status||"")].map(q).join(",")));
-  const a=document.createElement("a");a.href=URL.createObjectURL(new Blob(["\ufeff"+rows.join("\n")],{type:"text/csv"}));a.download=name;document.body.appendChild(a);a.click();a.remove();
+function confirmPw(msg,go){
+  const m=mem(meId);
+  if(!m.pin)return alert("Set your own password first (tap Password at the top), then try again.");
+  ask("Confirm delete",[{k:"pw",l:msg+" Enter YOUR password to confirm.",t:"password"}],async o=>{
+    if(await sha(o.pw)!==m.pin)return alert("Wrong password. Nothing was deleted.");
+    go();
+  });
 }
 async function wipe(list,addCarry,note){
   for(let i=0;i<list.length;i+=400){
@@ -217,12 +230,12 @@ function report(){
   <h2>Spent by purpose</h2><div class="card tw"><table>${rows(d.cat)}</table></div>
   <h2>By person</h2><div class="card tw"><table><tr><th>Name</th><th>Taken</th><th>Spent</th><th>In hand</th></tr>${d.per.map(r=>`<tr><td>${esc(r[0])}</td><td>${inr(r[1])}</td><td>${inr(r[2])}</td><td>${inr(r[3])}</td></tr>`).join("")||'<tr><td class="mu">No entries</td><td></td><td></td><td></td></tr>'}</table></div>
   <h2>Borrowed this month</h2><div class="card tw"><table>${rows(d.bs)}</table></div>
-  <h2>Still to give back (all time)</h2><div class="card tw"><table>${rows(Object.fromEntries(Object.entries(d.ow).filter(e=>e[1]>0)))}</table></div>`+(role()==="father"?`<h2 class="noprint">Delete data (Father only)</h2><div class="card noprint"><p class="mu">Deleting removes data from the database, so it disappears on every phone at once. A CSV copy downloads to this device first. Copies already emailed or downloaded earlier are not removed.</p><div class="row"><button onclick="A.delMonth()">Delete finished entries up to ${esc(mlabel())}</button><button style="color:var(--er)" onclick="A.delAll()">Delete everything</button></div><p class="mu">"Finished entries" keeps the pool balance, money still in hand, pending items and unpaid borrowings. "Delete everything" removes all entries but still carries the pool balance forward, so the balance does not change. Money held by members and borrowing records are erased. Members and passwords stay.</p></div>`:"");
+  <h2>Still to give back (all time)</h2><div class="card tw"><table>${rows(Object.fromEntries(Object.entries(d.ow).filter(e=>e[1]>0)))}</table></div>`+(role()==="father"?`<h2 class="noprint">Delete data (Father only)</h2><div class="card noprint"><p class="mu">Deleting removes data from the database, so it disappears on every phone at once. Nothing is downloaded or saved first, so deleted data cannot be recovered. You must enter your own password to confirm.</p><div class="row"><button onclick="A.delMonth()">Delete finished entries up to ${esc(mlabel())}</button><button style="color:var(--er)" onclick="A.delAll()">Delete everything (keep pool balance)</button><button style="color:var(--er)" onclick="A.delData()">Delete all data (including pool balance)</button></div><p class="mu">"Finished entries" keeps the pool balance, money still in hand, pending items and unpaid borrowings. "Delete everything" removes all entries but still carries the pool balance forward, so the balance does not change. Money held by members and borrowing records are erased. Members and passwords stay. "Delete all data" removes everything including the pool balance, so the pool becomes zero.</p></div>`:"");
 }
 function draw(){
   if(!meId||!members.find(m=>m.id===meId)){memberLogin();return}
   const n=inbox().length;
-  $("#who").innerHTML=`<span class="mu">${esc(mem(meId).name)}</span> <button class="s" onclick="setMe('')">Log out</button>`;
+  $("#who").innerHTML=`<span class="mu">${esc(mem(meId).name)}</span> <button class="s" onclick="A.changePw()">Password</button> <button class="s" onclick="setMe('')">Log out</button>`;
   const T=[["home","Home"+(n?`<span class="badge">${n}</span>`:"")],["exp","Expenses"],["bor","Borrowed"],["rep","Report"],["ppl","People"]];
   const body=({home,exp:expenses,bor:borrowed,rep:report,ppl:people}[tab])();
   $("#app").innerHTML=`<div class="tabs">${T.map(t=>`<button class="${tab===t[0]?"on":""}" onclick="tab='${t[0]}';draw()">${t[1]}</button>`).join("")}</div>${body}`;
@@ -254,7 +267,7 @@ async function doMember(){
 }
 
 // ===== PASTE YOUR FIREBASE SETTINGS HERE (see README) =====
-const FB={apiKey:"AIzaSyCl0vQan3s5wZEQKMblNEfJ_HydmpFuSpw",authDomain:"family-wallet-317c0.firebaseapp.com",projectId:"family-wallet-317c0",appId:"1:775772125817:web:796a2ccc67e5b1b48f72a8"};
+const FB={apiKey:"PASTE_API_KEY",authDomain:"PASTE_PROJECT.firebaseapp.com",projectId:"PASTE_PROJECT_ID",appId:"PASTE_APP_ID"};
 const FAMILY_EMAIL="family@wallet.example.com"; // the login you create in Firebase
 // ==========================================================
 let fbAuth,fdb,unsub=[];
