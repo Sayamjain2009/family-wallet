@@ -1,5 +1,13 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Family Wallet</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#0f766e">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Family Wallet">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
@@ -95,12 +103,28 @@ const A={
     if(!confirm("Set the pool to zero? "+inr(bal)+" will be removed from the pool. This is recorded in the list but cannot be undone."))return;
     save({id:uid(),type:"carry",amount:-bal,note:"Pool cleared by "+mem(meId).name+": "+o.note.trim(),ts:Date.now()});
   })},
- topup(){ask("Add money to the pool",[{k:"amount",l:"Amount (₹)",t:"number"},{k:"note",l:"Note (optional)",v:""}],o=>{const a=num(o.amount);if(!a)return;save({id:uid(),type:"topup",amount:a,by:meId,note:o.note,status:"pending",ts:Date.now()});by("request").filter(r=>r.status==="open").forEach(r=>patch(r.id,{status:"done"}))})},
+ topup(){
+  const rec=members.filter(m=>m.role!=="father").sort((a,b)=>(b.role==="mother")-(a.role==="mother"));
+  if(!rec.length)return alert("Add the other family members first (People tab).");
+  ask("Add money",[
+   {k:"source",l:"Where did the money come from?",o:["Salary","Business","Savings","Gift","Other"]},
+   {k:"srcOther",l:"Write the source",t:"text",opt:true,v:"",when:["source","Other"]},
+   {k:"total",l:"Total amount received (₹)",t:"number"},
+   {k:"kept",l:"Amount Father keeps with himself (₹, 0 if none)",t:"number",v:0},
+   {k:"to",l:"Given to",o:rec.map(m=>({v:m.id,t:m.name+" ("+m.role+")"}))},
+   {k:"note",l:"Note (optional)",t:"text",v:"",opt:true}],
+  o=>{const t=num(o.total),k=num(o.kept);
+   if(!t)return;
+   if(k>t)return alert("The amount kept cannot be more than the total.");
+   if(t-k<=0)return alert("Nothing is being given to the family pool.");
+   save({id:uid(),type:"topup",amount:t-k,total:t,kept:k,source:o.source==="Other"&&o.srcOther.trim()?o.srcOther.trim():o.source,to:o.to,by:meId,note:o.note.trim(),status:"pending",ts:Date.now()});notify(o.to,mem(meId).name+" added money. Please confirm you received it.");
+   by("request").filter(r=>r.status==="open").forEach(r=>patch(r.id,{status:"done"}))})
+ },
  take(){ask("Take money from pool",[{k:"amount",l:"Amount (₹)",t:"number"},...purposeFields],o=>{const a=num(o.amount);if(a)save({id:uid(),type:"take",member:meId,amount:a,purpose:pur(o),spent:0,rets:[],ts:Date.now()})})},
- settle(id){const t=events.find(e=>e.id===id);ask("Settle: "+t.purpose,[{k:"spent",l:`Total spent so far, enter the full original amount (shown as ${inr(t.amount)})`,t:"number",v:t.spent||0},{k:"ret",l:"Return to pool now (₹, 0 to keep the rest)",t:"number",v:0}],o=>{const s=num(o.spent),r=num(o.ret);const p={spent:s};if(r>0)p.rets=[...rets(t),{amt:r,s:"pending",ts:Date.now()}];patch(id,p)})},
+ settle(id){const t=events.find(e=>e.id===id);ask("Settle: "+t.purpose,[{k:"spent",l:`Total spent so far, enter the full original amount (shown as ${inr(t.amount)})`,t:"number",v:t.spent||0},{k:"ret",l:"Return to pool now (₹, 0 to keep the rest)",t:"number",v:0}],o=>{const s=num(o.spent),r=num(o.ret);const p={spent:s};if(r>0){p.rets=[...rets(t),{amt:r,s:"pending",ts:Date.now()}];members.filter(m=>m.role==="mother").forEach(m=>notify(m.id,mem(meId).name+" returned money. Please confirm."))}patch(id,p)})},
  confirmTop(id,s){patch(id,{status:s})},
  confirmRet(id,i,s){const t=events.find(e=>e.id===id);const r=rets(t).map((x,j)=>j===i?{...x,s}:x);patch(id,{rets:r})},
- request(){ask("Request money from father",[{k:"amount",l:"Amount needed (₹)",t:"number"},{k:"reason",l:"Reason"}],o=>{const a=num(o.amount);if(a)save({id:uid(),type:"request",from:meId,amount:a,reason:o.reason,status:"open",ts:Date.now()})})},
+ request(){ask("Request money from father",[{k:"amount",l:"Amount needed (₹)",t:"number"},{k:"reason",l:"Reason"}],o=>{const a=num(o.amount);if(a){save({id:uid(),type:"request",from:meId,amount:a,reason:o.reason,status:"open",ts:Date.now()});members.filter(m=>m.role==="father").forEach(m=>notify(m.id,mem(meId).name+" is requesting money. Open Family Wallet to see it."))}})},
  borrow(){ask("Borrow money",[{k:"source",l:"Borrow from",o:["Grandfather","Grandmother","Uncle","Aunt","Other"]},{k:"other",l:"Who? (write the name)",v:"",t:"text",opt:true,when:["source","Other"]},{k:"amount",l:"Amount (₹)",t:"number"},...purposeFields],o=>{const a=num(o.amount);if(!a)return;save({id:uid(),type:"borrow",member:meId,source:o.source==="Other"&&o.other.trim()?o.other.trim():o.source,amount:a,reason:pur(o),repaid:0,ts:Date.now()})})},
  repay(id){const b=events.find(e=>e.id===id);ask("Record repayment to "+b.source,[{k:"amt",l:`Amount repaid, enter the full original amount (shown as ${inr(owed(b))} still owed)`,t:"number"}],o=>patch(id,{repaid:Math.min(b.amount,(b.repaid||0)+num(o.amt))}))},
  remind(){alert("Reminder noted: the person will see it under 'Needs attention'.")}
@@ -110,8 +134,8 @@ window.A=A;
 // ---- views
 function inbox(){
   const r=role(),L=[];
+  by("topup").filter(x=>x.status==="pending"&&(x.to?x.to===meId:r==="mother")).forEach(x=>L.push(`<div class="item"><span>Confirm ${inr(x.amount)} received from ${esc(mem(x.by).name)}${x.source?" ("+esc(x.source)+")":""}</span><span><button class="s p" onclick="A.confirmTop('${x.id}','confirmed')">Confirm</button> <button class="s" onclick="A.confirmTop('${x.id}','disputed')">Dispute</button></span></div>`));
   if(r==="mother"){
-    by("topup").filter(x=>x.status==="pending").forEach(x=>L.push(`<div class="item"><span>Confirm ${inr(x.amount)} received from ${esc(mem(x.by).name)}</span><span><button class="s p" onclick="A.confirmTop('${x.id}','confirmed')">Confirm</button> <button class="s" onclick="A.confirmTop('${x.id}','disputed')">Dispute</button></span></div>`));
     by("take").forEach(t=>rets(t).forEach((x,i)=>x.s==="pending"&&L.push(`<div class="item"><span>${esc(mem(t.member).name)} returned ${inr(x.amt)}</span><span><button class="s p" onclick="A.confirmRet('${t.id}',${i},'confirmed')">Confirm</button> <button class="s" onclick="A.confirmRet('${t.id}',${i},'disputed')">Dispute</button></span></div>`)));
   }
   if(r==="father"){
@@ -127,7 +151,7 @@ function home(){
   <div class="mu">Pending confirmation: ${inr(sum(by("topup").filter(x=>x.status==="pending"),x=>x.amount))}</div>
   <div class="row">${r==="father"?'<button class="p" onclick="A.topup()">+ Add money</button><button onclick="A.clearPool()">Clear pool</button>':""}
   <button class="p" onclick="A.take()">Take money</button>
-  <button onclick="A.borrow()">Borrow from others</button>
+  <button onclick="A.borrow()">Borrow from others</button><button onclick="alertsDialog()">🔔 Phone alerts</button>
   ${r!=="father"?'<button onclick="A.request()">Request money from father</button>':""}</div></div>
   <h2>Needs attention ${L.length?`<span class="badge">${L.length}</span>`:""}</h2>
   <div class="card">${L.length?L.join('<hr style="border:0;border-top:1px solid var(--bd)">'):'<span class="mu">Nothing waiting for you.</span>'}</div>
@@ -139,7 +163,7 @@ function expenses(){
   return `<h2>Per person</h2><div class="card tw"><table><tr><th>Name</th><th>Taken</th><th>Spent</th><th>In hand</th></tr>${per}</table></div>
   <h2>All entries</h2><select onchange="fmem=this.value;draw()"><option value="all">Everyone</option>${members.map(m=>`<option value="${m.id}" ${fmem===m.id?"selected":""}>${esc(m.name)}</option>`).join("")}</select>
   ${ts.map(t=>`<div class="card item"><span><b>${esc(mem(t.member).name)}</b> took ${inr(t.amount)} · ${esc(t.purpose)}<br><span class="mu">${dt(t.ts)} · spent ${inr(t.spent)} · in hand ${inr(hand(t))}${rets(t).map(r=>` · returned ${inr(r.amt)} <span class="${r.s==="confirmed"?"ok":r.s==="pending"?"pend":"bad"}">(${r.s})</span>`).join("")}</span></span></div>`).join("")||'<div class="card mu">No entries yet.</div>'}
-  <h2>Top-ups</h2>${by("carry").map(x=>`<div class="card item"><span>${esc(x.note||"Balance carried forward from cleared months")}</span><b>${inr(x.amount)}</b></div>`).join("")}${by("topup").map(x=>`<div class="card item"><span>${inr(x.amount)} added ${dt(x.ts)} ${esc(x.note)}</span><span class="tag ${x.status==="confirmed"?"ok":x.status==="pending"?"pend":"bad"}">${x.status}</span></div>`).join("")||'<div class="card mu">None yet.</div>'}`;
+  <h2>Top-ups</h2>${by("carry").map(x=>`<div class="card item"><span>${esc(x.note||"Balance carried forward from cleared months")}</span><b>${inr(x.amount)}</b></div>`).join("")}${by("topup").map(x=>`<div class="card item"><span>${inr(x.amount)} added ${dt(x.ts)}${x.source?` · from ${esc(x.source)}`:""}${x.to?` · given to ${esc(mem(x.to).name)}`:""}${x.kept?` · Father kept ${inr(x.kept)}`:""} ${esc(x.note)}</span><span class="tag ${x.status==="confirmed"?"ok":x.status==="pending"?"pend":"bad"}">${x.status}</span></div>`).join("")||'<div class="card mu">None yet.</div>'}`;
 }
 function borrowed(){
   const B=by("borrow"),src={};B.forEach(b=>src[b.source]=(src[b.source]||0)+owed(b));
@@ -203,6 +227,15 @@ function draw(){
   const body=({home,exp:expenses,bor:borrowed,rep:report,ppl:people}[tab])();
   $("#app").innerHTML=`<div class="tabs">${T.map(t=>`<button class="${tab===t[0]?"on":""}" onclick="tab='${t[0]}';draw()">${t[1]}</button>`).join("")}</div>${body}`;
 }
+const ntfy=(topic,msg)=>fetch("https://ntfy.sh/"+topic,{method:"POST",body:msg,headers:{Title:"Family Wallet"}}).catch(()=>{});
+const notify=(id,msg)=>{const t=mem(id).ntfy;if(t)ntfy(t,msg)};
+async function alertsDialog(){
+  let t=mem(meId).ntfy;
+  if(!t){t="fw-"+Array.from(crypto.getRandomValues(new Uint8Array(12)),b=>b.toString(36).padStart(2,"0")).join("");await fdb.collection("members").doc(meId).update({ntfy:t})}
+  const f=$("#f");
+  f.innerHTML=`<h2 style="margin-top:0">Phone alerts</h2><p class="mu">Get a notification on your phone, even when the app is closed.</p><ol class="mu" style="padding-left:18px"><li>Install the free <b>ntfy</b> app (Play Store or App Store).</li><li>In ntfy tap <b>+</b> and subscribe to this topic name:</li></ol><input readonly value="${esc(t)}" onclick="this.select()"><p class="mu">Keep this name private. Anyone who knows it can send you alerts.</p><div class="row"><button type="button" class="p" onclick="ntfy('${t}','Test alert from Family Wallet')">Send test</button><button value="x">Close</button></div>`;
+  f.onsubmit=null;$("#dlg").showModal();
+}
 const setMe=id=>{meId=id;try{localStorage.setItem("fw_me",id)}catch(x){}tab="home";draw()};
 function memberLogin(){
   $("#who").innerHTML="";
@@ -238,4 +271,5 @@ else{
     unsub.push(fdb.collection("events").onSnapshot(q=>{events=q.docs.map(d=>({id:d.id,...d.data()}));draw()},dberr));
   });
 }
+if("serviceWorker"in navigator)navigator.serviceWorker.register("sw.js").catch(()=>{});
 </script></body></html>
