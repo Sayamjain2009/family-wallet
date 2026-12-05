@@ -119,11 +119,14 @@ const A={
  approveReq(id){
   const r=events.find(e=>e.id===id);if(!r||r.status!=="open")return;
   if(r.from===meId)return alert("You cannot approve your own request.");
-  ask("Approve request from "+mem(r.from).name,[{k:"g",l:mem(r.from).name+" asked for "+inr(r.amount)+" ("+r.reason+"). How much do you want to give? (enter the full original amount)",t:"number",v:r.amount}],async o=>{
+  ask("Approve request from "+mem(r.from).name,[{k:"g",l:mem(r.from).name+" asked for "+inr(r.amount)+" ("+r.reason+"). How much do you want to give? You can give more or less than asked. (enter the full original amount)",t:"number",v:r.amount}],async o=>{
     const g=num(o.g);
     if(g<=0)return;
-    if(g>r.amount+1e-9)return alert("That is more than was asked.");
-    if(poolOf(events)<g-1e-9)return alert("There is not enough money in the pool. The pool has "+inr(poolOf(events))+". Father needs to add money first.");
+    const have=poolOf(events);
+    if(have<g-1e-9){
+      if(role()==="father"){setTimeout(()=>topupDialog(id,g-have),60);return}
+      return alert("There is not enough money in the pool. The pool has "+inr(have)+". Father needs to add money first.");
+    }
     const E=i=>fdb.collection("events").doc(i);
     try{
       await fdb.runTransaction(async tx=>{
@@ -132,7 +135,7 @@ const A={
         tx.set(E(uid()),{type:"take",member:r.from,amount:g,purpose:r.reason,spent:0,rets:[],ts:Date.now()});
         tx.update(E(id),{status:"done",approvedBy:meId,approvedAmt:g});
       });
-      notify(r.from,mem(meId).name+" approved "+inr(g)+(g<r.amount?" of your "+inr(r.amount)+" request.":"."));
+      notify(r.from,mem(meId).name+" approved "+inr(g)+(g<r.amount?" of your "+inr(r.amount)+" request.":g>r.amount?" (more than the "+inr(r.amount)+" you asked for).":"."));
     }catch(e){alert(e.message)}
   });
  },
@@ -168,7 +171,7 @@ const A={
  settle(id){const t=events.find(e=>e.id===id);ask("Settle: "+t.purpose,[{k:"spent",l:`Total spent so far, enter the full original amount (shown as ${inr(t.amount)})`,t:"number",v:t.spent||0}].concat(t.src==="transfer"?[]:[{k:"ret",l:"Return to pool now (₹, 0 to keep the rest)",t:"number",v:0}]),o=>{const s=num(o.spent),r=num(o.ret);const p={spent:s};if(r>0){p.rets=[...rets(t),{amt:r,s:"pending",ts:Date.now()}];members.filter(m=>m.role==="mother").forEach(m=>notify(m.id,mem(meId).name+" returned money. Please confirm."))}patch(id,p)})},
  confirmTop(id,s){patch(id,{status:s})},
  confirmRet(id,i,s){const t=events.find(e=>e.id===id);const r=rets(t).map((x,j)=>j===i?{...x,s}:x);patch(id,{rets:r})},
- request(){ask("Request money (Father and Mother)",[{k:"amount",l:"Amount needed (₹)",t:"number"},{k:"reason",l:"Reason"}],o=>{const a=num(o.amount);if(a){save({id:uid(),type:"request",from:meId,amount:a,reason:o.reason,status:"open",ts:Date.now()});members.filter(m=>(m.role==="father"||m.role==="mother")&&m.id!==meId).forEach(m=>notify(m.id,mem(meId).name+" is requesting money. Open Family Wallet to see it."))}})},
+ request(){ask("Request money (Father and Mother)",[{k:"amount",l:"Amount needed (₹). The pool has "+inr(pool())+". If it is not enough, Father is asked to add money.",t:"number"},{k:"reason",l:"Reason"}],o=>{const a=num(o.amount);if(a){save({id:uid(),type:"request",from:meId,amount:a,reason:o.reason,status:"open",ts:Date.now()});members.filter(m=>(m.role==="father"||m.role==="mother")&&m.id!==meId).forEach(m=>notify(m.id,mem(meId).name+" is requesting money."+(pool()<a-1e-9?" The pool is short, so money needs to be added.":" Open Family Wallet to see it.")))}})},
  borrow(){ask("Borrow money",[{k:"source",l:"Borrow from",o:["Grandfather","Grandmother","Uncle","Aunt","Other"]},{k:"other",l:"Who? (write the name)",v:"",t:"text",opt:true,when:["source","Other"]},{k:"amount",l:"Amount (₹)",t:"number"},...purposeFields],o=>{const a=num(o.amount);if(!a)return;save({id:uid(),type:"borrow",member:meId,source:o.source==="Other"&&o.other.trim()?o.other.trim():o.source,amount:a,reason:pur(o),repaid:0,ts:Date.now()})})},
  repay(id){const b=events.find(e=>e.id===id);ask("Record repayment to "+b.source,[{k:"amt",l:`Amount repaid, enter the full original amount (shown as ${inr(owed(b))} still owed)`,t:"number"}],o=>patch(id,{repaid:Math.min(b.amount,(b.repaid||0)+num(o.amt))}))},
  remind(){alert("Reminder noted: the person will see it under 'Needs attention'.")}
@@ -182,7 +185,7 @@ function inbox(){
   if(r==="mother"){
     by("take").forEach(t=>rets(t).forEach((x,i)=>x.s==="pending"&&L.push(`<div class="item"><span>${esc(mem(t.member).name)} returned ${inr(x.amt)}</span><span><button class="s p" onclick="A.confirmRet('${t.id}',${i},'confirmed')">Confirm</button> <button class="s" onclick="A.confirmRet('${t.id}',${i},'disputed')">Dispute</button></span></div>`)));
   }
-  if(r==="father"||r==="mother")by("request").filter(x=>x.status==="open"&&x.from!==meId).forEach(x=>L.push(`<div class="item"><span>🔔 ${esc(mem(x.from).name)} requests ${inr(x.amount)}: ${esc(x.reason)}</span><span><button class="s p" onclick="A.approveReq('${x.id}')">Approve</button>${r==="father"?` <button class="s" onclick="topupDialog('${x.id}')">Add money</button>`:""} <button class="s" onclick="A.declineReq('${x.id}')">Decline</button></span></div>`));
+  if(r==="father"||r==="mother")by("request").filter(x=>x.status==="open"&&x.from!==meId).forEach(x=>L.push(`<div class="item"><span>🔔 ${esc(mem(x.from).name)} requests ${inr(x.amount)}: ${esc(x.reason)}${pool()<x.amount-1e-9?`<br><span class="bad">The pool has only ${inr(pool())}. Father needs to add money.</span>`:""}</span><span><button class="s p" onclick="A.approveReq('${x.id}')">Approve</button>${r==="father"?` <button class="s" onclick="topupDialog('${x.id}')">Add money</button>`:""} <button class="s" onclick="A.declineReq('${x.id}')">Decline</button></span></div>`));
   by("peer").filter(x=>x.status==="open"&&x.from!==meId&&(x.to===meId||x.to==="all")&&!(x.declinedBy||[]).includes(meId)).forEach(x=>{const h=handOf(meId);L.push(`<div class="item"><span>🤝 ${esc(mem(x.from).name)} asks you for ${inr(x.amount)}: ${esc(x.reason)}<br><span class="mu">You have ${inr(h)} in hand${h>0&&h<x.amount?`. If you give ${inr(h)}, the remaining ${inr(x.amount-h)} goes to Father and Mother.`:""}</span></span><span>${h>0?`<button class="s p" onclick="A.give('${x.id}')">Give</button> `:""}<button class="s" onclick="A.declinePeer('${x.id}')">Decline</button></span></div>`)});
   if(r==="father"){
     by("topup").filter(x=>x.status==="disputed").forEach(x=>L.push(`<div class="item"><span class="bad">Disputed top-up ${inr(x.amount)} (${dt(x.ts)}), please check with mother</span><span><button class="s p" onclick="A.confirmTop('${x.id}','pending')">Solved</button> <button class="s" onclick="if(confirm('Cancel this top-up? It will not count in the pool.'))A.confirmTop('${x.id}','cancelled')">By mistake</button></span></div>`));
@@ -282,7 +285,7 @@ async function transfer(r,g){
     if(def>1e-9)members.filter(m=>(m.role==="father"||m.role==="mother")&&m.id!==X).forEach(m=>notify(m.id,mem(X).name+" still needs money. Open Family Wallet."));
   }catch(e){alert(e.message)}
 }
-function topupDialog(reqId){
+function topupDialog(reqId,need){
   const rec=members.filter(m=>m.role!=="father").sort((a,b)=>(b.role==="mother")-(a.role==="mother"));
   if(!rec.length)return alert("Add the other family members first (People tab).");
   const f=$("#f"),d=$("#dlg"),q=s=>f.querySelector(s),qa=s=>[...f.querySelectorAll(s)];
@@ -322,7 +325,7 @@ function topupDialog(reqId){
     d.close();
   };
   const req=reqId?events.find(e=>e.id===reqId):null;
-  if(req){q("#tt").value=req.amount;q("#tn").value=req.reason||"";q("h2").textContent="Add money (request from "+mem(req.from).name+")"}
+  if(req){q("#tt").value=need||req.amount;q("#tn").value=req.reason||"";q("h2").textContent="Add money (request from "+mem(req.from).name+")";q("h2").insertAdjacentHTML("afterend",''+(need?'<p class="bad">The pool does not have enough. Add at least '+inr(need)+' more.</p>':'')+'<p class="mu">After the person you give it to confirms receipt, come back and tap Approve on this request.</p>')}
   f.onsubmit=null;upd();d.showModal();
 }
 function poolRows(){
