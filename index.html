@@ -56,8 +56,11 @@ const role=()=>mem(meId).role;
 const sum=(a,f)=>a.reduce((s,x)=>s+(f(x)||0),0);
 const by=t=>events.filter(e=>e.type===t).sort((a,b)=>b.ts-a.ts);
 const rets=t=>t.rets||[];
-const hand=t=>t.amount-(t.spent||0)-sum(rets(t).filter(r=>r.s!=="disputed"),r=>r.amt);
-const pool=()=>sum(by("topup").filter(x=>x.status==="confirmed"),x=>x.amount)-sum(by("take"),x=>x.amount)+sum(by("take"),t=>sum(rets(t).filter(r=>r.s==="confirmed"),r=>r.amt))+sum(by("carry"),x=>x.amount);
+const hand=t=>t.amount-(t.spent||0)-(t.gave||0)-sum(rets(t).filter(r=>r.s!=="disputed"),r=>r.amt);
+const poolTk=t=>t.src!=="transfer";
+const ptxt=t=>t.src==="transfer"?(t.purpose||"")+" (from "+mem(t.from).name+")":(t.purpose||"")+(t.gnote?" ("+t.gnote+")":"");
+const handOf=id=>sum(by("take").filter(t=>t.member===id),hand);
+const pool=()=>sum(by("topup").filter(x=>x.status==="confirmed"),x=>x.amount)-sum(by("take").filter(poolTk),x=>x.amount)+sum(by("take").filter(poolTk),t=>sum(rets(t).filter(r=>r.s==="confirmed"),r=>r.amt))+sum(by("carry"),x=>x.amount);
 const owed=b=>b.amount-(b.repaid||0);
 const save=ev=>fdb.collection("events").doc(ev.id).set(ev);
 const patch=(id,p)=>fdb.collection("events").doc(id).update(p);
@@ -113,28 +116,59 @@ const A={
     if(!confirm("Set the pool to zero? "+inr(bal)+" will be removed from the pool. This is recorded in the list but cannot be undone."))return;
     save({id:uid(),type:"carry",amount:-bal,note:"Pool cleared by "+mem(meId).name+": "+o.note.trim(),ts:Date.now()});
   })},
- topup(){
-  const rec=members.filter(m=>m.role!=="father").sort((a,b)=>(b.role==="mother")-(a.role==="mother"));
-  if(!rec.length)return alert("Add the other family members first (People tab).");
-  ask("Add money",[
-   {k:"source",l:"Where did the money come from?",o:["Salary","Business","Savings","Gift","Other"]},
-   {k:"srcOther",l:"Write the source",t:"text",opt:true,v:"",when:["source","Other"]},
-   {k:"total",l:"Total amount received (₹)",t:"number"},
-   {k:"kept",l:"Amount Father keeps with himself (₹, 0 if none)",t:"number",v:0},
-   {k:"to",l:"Given to",o:rec.map(m=>({v:m.id,t:m.name+" ("+m.role+")"}))},
-   {k:"note",l:"Note (optional)",t:"text",v:"",opt:true}],
-  o=>{const t=num(o.total),k=num(o.kept);
-   if(!t)return;
-   if(k>t)return alert("The amount kept cannot be more than the total.");
-   if(t-k<=0)return alert("Nothing is being given to the family pool.");
-   save({id:uid(),type:"topup",amount:t-k,total:t,kept:k,source:o.source==="Other"&&o.srcOther.trim()?o.srcOther.trim():o.source,to:o.to,by:meId,note:o.note.trim(),status:"pending",ts:Date.now()});notify(o.to,mem(meId).name+" added money. Please confirm you received it.");
-   by("request").filter(r=>r.status==="open").forEach(r=>patch(r.id,{status:"done"}))})
+ approveReq(id){
+  const r=events.find(e=>e.id===id);if(!r||r.status!=="open")return;
+  if(r.from===meId)return alert("You cannot approve your own request.");
+  ask("Approve request from "+mem(r.from).name,[{k:"g",l:mem(r.from).name+" asked for "+inr(r.amount)+" ("+r.reason+"). How much do you want to give? (enter the full original amount)",t:"number",v:r.amount}],async o=>{
+    const g=num(o.g);
+    if(g<=0)return;
+    if(g>r.amount+1e-9)return alert("That is more than was asked.");
+    if(poolOf(events)<g-1e-9)return alert("There is not enough money in the pool. The pool has "+inr(poolOf(events))+". Father needs to add money first.");
+    const E=i=>fdb.collection("events").doc(i);
+    try{
+      await fdb.runTransaction(async tx=>{
+        const sn=await tx.get(E(id));
+        if(!sn.exists||sn.data().status!=="open")throw new Error("This request was already handled.");
+        tx.set(E(uid()),{type:"take",member:r.from,amount:g,purpose:r.reason,spent:0,rets:[],ts:Date.now()});
+        tx.update(E(id),{status:"done",approvedBy:meId,approvedAmt:g});
+      });
+      notify(r.from,mem(meId).name+" approved "+inr(g)+(g<r.amount?" of your "+inr(r.amount)+" request.":"."));
+    }catch(e){alert(e.message)}
+  });
  },
+ askMember(){
+  const others=members.filter(m=>m.id!==meId);
+  if(!others.length)return alert("There are no other members yet.");
+  ask("Ask a member for money",[{k:"to",l:"Ask",o:[{v:"all",t:"All members"},...others.map(m=>({v:m.id,t:m.name}))]},{k:"amount",l:"Amount you need (₹)",t:"number"},{k:"reason",l:"Reason"}],o=>{
+    const a=num(o.amount);if(!a)return;
+    save({id:uid(),type:"peer",from:meId,to:o.to,amount:a,reason:o.reason.trim(),status:"open",ts:Date.now()});
+    (o.to==="all"?others:others.filter(m=>m.id===o.to)).forEach(m=>notify(m.id,mem(meId).name+" is asking you for money. Open Family Wallet."));
+  });
+ },
+ give(id){
+  const r=events.find(e=>e.id===id);if(!r||r.status!=="open")return;
+  const mine=handOf(meId);
+  if(mine<=0)return alert("You have no money in hand to give.");
+  ask("Give money to "+mem(r.from).name,[{k:"g",l:mem(r.from).name+" asked for "+inr(r.amount)+". You have "+inr(mine)+" in hand. Amount to give (enter the full original amount)",t:"number",v:Math.min(mine,r.amount)}],async o=>{
+    const g=num(o.g);
+    if(g<=0)return;
+    if(g>mine+1e-9)return alert("You do not have that much in hand.");
+    if(g>r.amount+1e-9)return alert("That is more than was asked.");
+    await transfer(r,g);
+  });
+ },
+ declinePeer(id){
+  const r=events.find(e=>e.id===id);if(!r)return;
+  if(r.to==="all")patch(id,{declinedBy:[...(r.declinedBy||[]),meId]});
+  else{patch(id,{status:"declined"});notify(r.from,mem(meId).name+" could not give you money.")}
+ },
+ declineReq(id){const r=events.find(e=>e.id===id);if(!r||!confirm("Decline this request from "+mem(r.from).name+"?"))return;patch(id,{status:"declined"});notify(r.from,"Your money request was declined.")},
+ topup(){topupDialog()},
  take(){ask("Take money from pool",[{k:"amount",l:"Amount (₹)",t:"number"},...purposeFields],o=>{const a=num(o.amount);if(a)save({id:uid(),type:"take",member:meId,amount:a,purpose:pur(o),spent:0,rets:[],ts:Date.now()})})},
- settle(id){const t=events.find(e=>e.id===id);ask("Settle: "+t.purpose,[{k:"spent",l:`Total spent so far, enter the full original amount (shown as ${inr(t.amount)})`,t:"number",v:t.spent||0},{k:"ret",l:"Return to pool now (₹, 0 to keep the rest)",t:"number",v:0}],o=>{const s=num(o.spent),r=num(o.ret);const p={spent:s};if(r>0){p.rets=[...rets(t),{amt:r,s:"pending",ts:Date.now()}];members.filter(m=>m.role==="mother").forEach(m=>notify(m.id,mem(meId).name+" returned money. Please confirm."))}patch(id,p)})},
+ settle(id){const t=events.find(e=>e.id===id);ask("Settle: "+t.purpose,[{k:"spent",l:`Total spent so far, enter the full original amount (shown as ${inr(t.amount)})`,t:"number",v:t.spent||0}].concat(t.src==="transfer"?[]:[{k:"ret",l:"Return to pool now (₹, 0 to keep the rest)",t:"number",v:0}]),o=>{const s=num(o.spent),r=num(o.ret);const p={spent:s};if(r>0){p.rets=[...rets(t),{amt:r,s:"pending",ts:Date.now()}];members.filter(m=>m.role==="mother").forEach(m=>notify(m.id,mem(meId).name+" returned money. Please confirm."))}patch(id,p)})},
  confirmTop(id,s){patch(id,{status:s})},
  confirmRet(id,i,s){const t=events.find(e=>e.id===id);const r=rets(t).map((x,j)=>j===i?{...x,s}:x);patch(id,{rets:r})},
- request(){ask("Request money from father",[{k:"amount",l:"Amount needed (₹)",t:"number"},{k:"reason",l:"Reason"}],o=>{const a=num(o.amount);if(a){save({id:uid(),type:"request",from:meId,amount:a,reason:o.reason,status:"open",ts:Date.now()});members.filter(m=>m.role==="father").forEach(m=>notify(m.id,mem(meId).name+" is requesting money. Open Family Wallet to see it."))}})},
+ request(){ask("Request money (Father and Mother)",[{k:"amount",l:"Amount needed (₹)",t:"number"},{k:"reason",l:"Reason"}],o=>{const a=num(o.amount);if(a){save({id:uid(),type:"request",from:meId,amount:a,reason:o.reason,status:"open",ts:Date.now()});members.filter(m=>(m.role==="father"||m.role==="mother")&&m.id!==meId).forEach(m=>notify(m.id,mem(meId).name+" is requesting money. Open Family Wallet to see it."))}})},
  borrow(){ask("Borrow money",[{k:"source",l:"Borrow from",o:["Grandfather","Grandmother","Uncle","Aunt","Other"]},{k:"other",l:"Who? (write the name)",v:"",t:"text",opt:true,when:["source","Other"]},{k:"amount",l:"Amount (₹)",t:"number"},...purposeFields],o=>{const a=num(o.amount);if(!a)return;save({id:uid(),type:"borrow",member:meId,source:o.source==="Other"&&o.other.trim()?o.other.trim():o.source,amount:a,reason:pur(o),repaid:0,ts:Date.now()})})},
  repay(id){const b=events.find(e=>e.id===id);ask("Record repayment to "+b.source,[{k:"amt",l:`Amount repaid, enter the full original amount (shown as ${inr(owed(b))} still owed)`,t:"number"}],o=>patch(id,{repaid:Math.min(b.amount,(b.repaid||0)+num(o.amt))}))},
  remind(){alert("Reminder noted: the person will see it under 'Needs attention'.")}
@@ -148,39 +182,43 @@ function inbox(){
   if(r==="mother"){
     by("take").forEach(t=>rets(t).forEach((x,i)=>x.s==="pending"&&L.push(`<div class="item"><span>${esc(mem(t.member).name)} returned ${inr(x.amt)}</span><span><button class="s p" onclick="A.confirmRet('${t.id}',${i},'confirmed')">Confirm</button> <button class="s" onclick="A.confirmRet('${t.id}',${i},'disputed')">Dispute</button></span></div>`)));
   }
+  if(r==="father"||r==="mother")by("request").filter(x=>x.status==="open"&&x.from!==meId).forEach(x=>L.push(`<div class="item"><span>🔔 ${esc(mem(x.from).name)} requests ${inr(x.amount)}: ${esc(x.reason)}</span><span><button class="s p" onclick="A.approveReq('${x.id}')">Approve</button>${r==="father"?` <button class="s" onclick="topupDialog('${x.id}')">Add money</button>`:""} <button class="s" onclick="A.declineReq('${x.id}')">Decline</button></span></div>`));
+  by("peer").filter(x=>x.status==="open"&&x.from!==meId&&(x.to===meId||x.to==="all")&&!(x.declinedBy||[]).includes(meId)).forEach(x=>{const h=handOf(meId);L.push(`<div class="item"><span>🤝 ${esc(mem(x.from).name)} asks you for ${inr(x.amount)}: ${esc(x.reason)}<br><span class="mu">You have ${inr(h)} in hand${h>0&&h<x.amount?`. If you give ${inr(h)}, the remaining ${inr(x.amount-h)} goes to Father and Mother.`:""}</span></span><span>${h>0?`<button class="s p" onclick="A.give('${x.id}')">Give</button> `:""}<button class="s" onclick="A.declinePeer('${x.id}')">Decline</button></span></div>`)});
   if(r==="father"){
-    by("request").filter(x=>x.status==="open").forEach(x=>L.push(`<div>🔔 ${esc(mem(x.from).name)} requests ${inr(x.amount)}: ${esc(x.reason)}</div>`));
     by("topup").filter(x=>x.status==="disputed").forEach(x=>L.push(`<div class="item"><span class="bad">Disputed top-up ${inr(x.amount)} (${dt(x.ts)}), please check with mother</span><span><button class="s p" onclick="A.confirmTop('${x.id}','pending')">Solved</button> <button class="s" onclick="if(confirm('Cancel this top-up? It will not count in the pool.'))A.confirmTop('${x.id}','cancelled')">By mistake</button></span></div>`));
   }
   by("take").filter(t=>t.member===meId).forEach(t=>rets(t).forEach(x=>x.s==="disputed"&&L.push(`<div class="bad">Your return of ${inr(x.amt)} was disputed, it stays in your hand</div>`)));
   return L;
 }
 function home(){
-  const r=role(),L=inbox(),mine=by("take").filter(t=>t.member===meId&&(hand(t)>0||!t.spent));
+  const r=role(),L=inbox(),F=r==="father",mine=by("take").filter(t=>t.member===meId&&(hand(t)>0||!t.spent));
+  const reqs=[...by("request").filter(x=>x.from===meId&&x.status==="open").map(x=>"Asked Father and Mother: "+inr(x.amount)+" ("+x.reason+")"),...by("peer").filter(x=>x.from===meId&&x.status==="open").map(x=>"Asked "+(x.to==="all"?"all members":mem(x.to).name)+": "+inr(x.amount)+" ("+x.reason+")")];
   return `<div class="card"><div class="mu">Pool balance (confirmed money)</div><div class="big">${inr(pool())}</div>
-  <div class="mu">Pending confirmation: ${inr(sum(by("topup").filter(x=>x.status==="pending"),x=>x.amount))}</div>
-  <div class="row">${r==="father"?'<button class="p" onclick="A.topup()">+ Add money</button><button onclick="A.clearPool()">Clear pool</button>':""}
-  <button class="p" onclick="A.take()">Take money</button>
-  <button onclick="A.borrow()">Borrow from others</button><button onclick="alertsDialog()">🔔 Phone alerts</button>
-  ${r!=="father"?'<button onclick="A.request()">Request money from father</button>':""}</div></div>
+  ${F?`<div class="mu">Pending confirmation: ${inr(sum(by("topup").filter(x=>x.status==="pending"),x=>x.amount))}</div>`:`<div class="mu">Money in hand with me: <b>${inr(handOf(meId))}</b></div>`}
+  <div class="row">${F?'<button class="p" onclick="A.topup()">+ Add money</button><button onclick="A.clearPool()">Clear pool</button><button onclick="A.take()">Take money</button>':'<button class="p" onclick="A.request()">Request money</button><button onclick="A.askMember()">Ask a member for money</button>'}
+  <button onclick="A.borrow()">Borrow from others</button><button onclick="alertsDialog()">🔔 Phone alerts</button></div></div>
   <h2>Needs attention ${L.length?`<span class="badge">${L.length}</span>`:""}</h2>
   <div class="card">${L.length?L.join('<hr style="border:0;border-top:1px solid var(--bd)">'):'<span class="mu">Nothing waiting for you.</span>'}</div>
-  <h2>My money in hand</h2>${mine.length?mine.map(t=>`<div class="card item"><span><b>${inr(hand(t))}</b> left of ${inr(t.amount)}<br><span class="mu">${esc(t.purpose)} · spent ${inr(t.spent)}</span></span><button class="s" onclick="A.settle('${t.id}')">Add expense / return</button></div>`).join(""):'<div class="card mu">No unsettled money.</div>'}`;
+  ${reqs.length?`<h2>My pending requests</h2><div class="card mu">${reqs.map(esc).join("<br>")}</div>`:""}
+  <h2>My money in hand</h2>${mine.length?mine.map(t=>`<div class="card item"><span><b>${inr(hand(t))}</b> left of ${inr(t.amount)}<br><span class="mu">${esc(ptxt(t))} · spent ${inr(t.spent)}</span></span><button class="s" onclick="A.settle('${t.id}')">Add expense / return</button></div>`).join(""):'<div class="card mu">No unsettled money.</div>'}`;
 }
 function expenses(){
-  const ts=by("take").filter(t=>fmem==="all"||t.member===fmem);
-  const per=members.map(m=>{const T=by("take").filter(t=>t.member===m.id);return `<tr><td>${esc(m.name)}</td><td>${inr(sum(T,t=>t.amount))}</td><td>${inr(sum(T,t=>t.spent))}</td><td>${inr(sum(T,hand))}</td></tr>`}).join("");
-  return `<h2>Per person</h2><div class="card tw"><table><tr><th>Name</th><th>Taken</th><th>Spent</th><th>In hand</th></tr>${per}</table></div>
-  <h2>All entries</h2><select onchange="fmem=this.value;draw()"><option value="all">Everyone</option>${members.map(m=>`<option value="${m.id}" ${fmem===m.id?"selected":""}>${esc(m.name)}</option>`).join("")}</select>
-  ${ts.map(t=>`<div class="card item"><span><b>${esc(mem(t.member).name)}</b> took ${inr(t.amount)} · ${esc(t.purpose)}<br><span class="mu">${dt(t.ts)} · spent ${inr(t.spent)} · in hand ${inr(hand(t))}${rets(t).map(r=>` · returned ${inr(r.amt)} <span class="${r.s==="confirmed"?"ok":r.s==="pending"?"pend":"bad"}">(${r.s})</span>`).join("")}</span></span></div>`).join("")||'<div class="card mu">No entries yet.</div>'}
-  <h2>Top-ups</h2>${by("carry").map(x=>`<div class="card item"><span>${esc(x.note||"Balance carried forward from cleared months")}</span><b>${inr(x.amount)}</b></div>`).join("")}${by("topup").map(x=>`<div class="card item"><span>${inr(x.amount)} added ${dt(x.ts)}${x.source?` · from ${esc(x.source)}`:""}${x.to?` · given to ${esc(mem(x.to).name)}`:""}${x.kept?` · Father kept ${inr(x.kept)}`:""} ${esc(x.note)}</span><span class="tag ${x.status==="confirmed"?"ok":x.status==="pending"?"pend":"bad"}">${x.status}</span></div>`).join("")||'<div class="card mu">None yet.</div>'}`;
+  const F=role()==="father";
+  const ts=by("take").filter(t=>F?(fmem==="all"||t.member===fmem):t.member===meId);
+  const rows=ts.map(t=>(F?[dt(t.ts),mem(t.member).name]:[dt(t.ts)]).concat([ptxt(t),inr(t.amount),inr(t.spent),inr(hand(t))]));
+  const head=(F?["Date","Person"]:["Date"]).concat(["Purpose","Taken","Spent","In hand"]);
+  const tk=sum(ts.filter(t=>F&&fmem==="all"?poolTk(t):true),t=>t.amount);
+  const foot=(F?["",""]:[""]).concat(["Total",inr(tk),inr(sum(ts,t=>t.spent)),inr(sum(ts,hand))]);
+  return (F?`<select onchange="fmem=this.value;draw()"><option value="all">Everyone</option>${members.map(m=>`<option value="${m.id}" ${fmem===m.id?"selected":""}>${esc(m.name)}</option>`).join("")}</select>`:"")
+   +`<h2>${F?"Every entry":"My entries"}</h2>`+tbl(head,rows,foot)
+   +(F?`<h2>Top-ups</h2>${by("carry").map(x=>`<div class="card item"><span>${esc(x.note||"Balance carried forward from cleared months")}</span><b>${inr(x.amount)}</b></div>`).join("")}${by("topup").map(x=>`<div class="card item"><span>${inr(x.amount)} added ${dt(x.ts)}${x.source?` · from ${esc(x.source)}`:""}${x.to?` · given to ${esc(mem(x.to).name)}`:""}${x.kept?` · Father kept ${inr(x.kept)}`:""} ${esc(x.note)}</span><span class="tag ${x.status==="confirmed"?"ok":x.status==="pending"?"pend":"bad"}">${x.status}</span></div>`).join("")||'<div class="card mu">None yet.</div>'}`:"");
 }
 function borrowed(){
-  const B=by("borrow"),src={};B.forEach(b=>src[b.source]=(src[b.source]||0)+owed(b));
+  const B=by("borrow").filter(b=>role()==="father"||b.member===meId),src={};B.forEach(b=>src[b.source]=(src[b.source]||0)+owed(b));
   return `<h2>Total to give back</h2>${Object.keys(src).map(k=>`<div class="card item"><b>${esc(k)}</b><span class="${src[k]>0?"pend":"ok"}"><b>${inr(src[k])}</b></span></div>`).join("")||'<div class="card mu">Nothing borrowed.</div>'}
   <h2>Details</h2>${B.map(b=>`<div class="card item"><span><b>${esc(mem(b.member).name)}</b> borrowed ${inr(b.amount)} from ${esc(b.source)}<br><span class="mu">${dt(b.ts)} · ${esc(b.reason)} · repaid ${inr(b.repaid)} · owed ${inr(owed(b))}</span></span>${role()==="father"&&owed(b)>0?`<button class="s p" onclick="A.repay('${b.id}')">Record repayment</button>`:""}</div>`).join("")}`;
 }
-function people(){return `<h2>Family members</h2>${members.map(m=>`<div class="card item"><b>${esc(m.name)}</b><span><span class="tag">${m.role}</span> ${role()==="father"?`<button class="s" onclick="A.resetPw('${m.id}')">Reset password</button>`:""}</span></div>`).join("")||'<div class="card mu">Add yourself and your family to start.</div>'}<button class="p" onclick="A.addMember()">+ Add member</button>
+function people(){return `<h2>Family members</h2>${members.map(m=>`<div class="card item"><b>${esc(m.name)}</b><span><span class="tag">${m.role}</span> ${role()==="father"?`<button class="s" onclick="A.resetPw('${m.id}')">Reset password</button>`:""}</span></div>`).join("")||'<div class="card mu">Add yourself and your family to start.</div>'}${role()==="father"?'<button class="p" onclick="A.addMember()">+ Add member</button>':""}
   <p class="mu">Alerts appear inside the app under "Needs attention" for the selected person. Everyone sees the same live data.</p>`}
 const ym=t=>{const d=new Date(t);return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")};
 let rm=ym(Date.now());
@@ -194,15 +232,16 @@ function repData(){
   B.forEach(b=>bs[b.source]=(bs[b.source]||0)+b.amount);
   by("borrow").forEach(b=>ow[b.source]=(ow[b.source]||0)+owed(b));
   const per=members.map(m=>{const x=T.filter(t=>t.member===m.id);return[m.name,sum(x,t=>t.amount),sum(x,t=>t.spent),sum(x,hand)]}).filter(r=>r[1]);
-  return{added,ret,cat,bs,ow,per,taken:sum(T,t=>t.amount),spent:sum(T,t=>t.spent),T,B};
+  return{added,ret,cat,bs,ow,per,taken:sum(T.filter(poolTk),t=>t.amount),spent:sum(T,t=>t.spent),T,B};
 }
-const poolOf=ev=>sum(ev.filter(x=>x.type==="topup"&&x.status==="confirmed"),x=>x.amount)-sum(ev.filter(x=>x.type==="take"),t=>t.amount)+sum(ev.filter(x=>x.type==="take"),t=>sum(rets(t).filter(r=>r.s==="confirmed"),r=>r.amt))+sum(ev.filter(x=>x.type==="carry"),x=>x.amount);
+const poolOf=ev=>sum(ev.filter(x=>x.type==="topup"&&x.status==="confirmed"),x=>x.amount)-sum(ev.filter(x=>x.type==="take"&&poolTk(x)),t=>t.amount)+sum(ev.filter(x=>x.type==="take"&&poolTk(x)),t=>sum(rets(t).filter(r=>r.s==="confirmed"),r=>r.amt))+sum(ev.filter(x=>x.type==="carry"),x=>x.amount);
 const closedEv=e=>{
   if(e.type==="carry")return true;
   if(ym(e.ts)>rm)return false;
   if(e.type==="topup")return e.status==="confirmed"||e.status==="cancelled";
   if(e.type==="take")return Math.abs(hand(e))<1e-9&&rets(e).every(x=>x.s!=="pending");
-  if(e.type==="request")return e.status==="done";
+  if(e.type==="request")return e.status!=="open";
+  if(e.type==="peer")return e.status!=="open";
   if(e.type==="borrow")return owed(e)<=1e-9;
   return false;
 };
@@ -222,21 +261,112 @@ async function wipe(list,addCarry,note){
     await b.commit();
   }
 }
+async function transfer(r,g){
+  const X=r.from,Y=meId,now=Date.now(),E=i=>fdb.collection("events").doc(i),def=r.amount-g;
+  const mine=by("take").filter(t=>t.member===Y&&hand(t)>1e-9).sort((a,b)=>a.ts-b.ts);
+  try{
+    await fdb.runTransaction(async tx=>{
+      const sn=await tx.get(E(r.id));
+      if(!sn.exists||sn.data().status!=="open")throw new Error("This request was already handled.");
+      let left=g;
+      mine.forEach(t=>{
+        if(left<=1e-9)return;
+        const x=Math.min(hand(t),left);left-=x;
+        tx.update(E(t.id),{gave:(t.gave||0)+x,gnote:(t.gnote?t.gnote+"; ":"")+"gave "+inr(x)+" to "+mem(X).name});
+      });
+      tx.set(E(uid()),{type:"take",member:X,amount:g,purpose:r.reason,spent:0,rets:[],src:"transfer",from:Y,ts:now});
+      tx.update(E(r.id),{status:"done",gaveAmt:g,gaveBy:Y});
+      if(def>1e-9)tx.set(E(uid()),{type:"request",from:X,amount:def,reason:"For "+mem(X).name+": short by "+inr(def)+" after "+mem(Y).name+" gave "+inr(g)+". "+(r.reason||""),status:"open",ts:now+1});
+    });
+    notify(X,mem(Y).name+" gave you money.");
+    if(def>1e-9)members.filter(m=>(m.role==="father"||m.role==="mother")&&m.id!==X).forEach(m=>notify(m.id,mem(X).name+" still needs money. Open Family Wallet."));
+  }catch(e){alert(e.message)}
+}
+function topupDialog(reqId){
+  const rec=members.filter(m=>m.role!=="father").sort((a,b)=>(b.role==="mother")-(a.role==="mother"));
+  if(!rec.length)return alert("Add the other family members first (People tab).");
+  const f=$("#f"),d=$("#dlg"),q=s=>f.querySelector(s),qa=s=>[...f.querySelectorAll(s)];
+  f.innerHTML=`<h2 style="margin-top:0">Add money</h2>
+  <label>Where did the money come from?</label><select id="ts">${["Salary","Business","Savings","Gift","Other"].map(o=>`<option>${o}</option>`).join("")}</select>
+  <input id="tso" placeholder="Write the source" style="display:none;margin-top:6px">
+  <label>Total amount received (₹)</label><input id="tt" type="number" min="0" step="any">
+  <label>Amount Father keeps with himself (₹, 0 if none)</label><input id="tk" type="number" min="0" step="any" value="0">
+  <label>Give to</label>
+  <label style="display:flex;gap:8px;align-items:center;color:var(--tx);margin:4px 0"><input id="tall" type="checkbox" style="width:auto"> Give to all (split equally)</label>
+  ${rec.map(m=>`<div class="row" style="align-items:center;margin:4px 0"><label style="display:flex;gap:8px;align-items:center;margin:0;color:var(--tx);flex:1"><input class="rc" type="checkbox" data-id="${m.id}" style="width:auto"> ${esc(m.name)}</label><input class="ra" data-id="${m.id}" type="number" min="0" step="any" placeholder="₹" style="width:110px"></div>`).join("")}
+  <div class="row"><button type="button" class="s" id="tsplit">Split equally among selected</button></div>
+  <p class="mu" id="tsum"></p>
+  <label>Note (optional)</label><input id="tn">
+  <p class="bad" id="terr"></p>
+  <div class="row"><button type="button" class="p" id="tsave">Save</button><button value="x">Cancel</button></div>`;
+  const amt=c=>q(`.ra[data-id="${c.dataset.id}"]`),sel=()=>qa(".rc").filter(c=>c.checked);
+  const given=()=>Math.max(0,num(q("#tt").value)-num(q("#tk").value));
+  const upd=()=>{q("#tsum").textContent="To give out: "+inr(given())+" · Allocated: "+inr(sum(sel(),c=>num(amt(c).value)))};
+  const split=()=>{const s=sel();if(!s.length)return upd();const g=given(),each=Math.floor(g/s.length*100)/100;s.forEach((c,i)=>{amt(c).value=i===s.length-1?Math.round((g-each*(s.length-1))*100)/100:each});upd()};
+  q("#ts").onchange=()=>{q("#tso").style.display=q("#ts").value==="Other"?"":"none"};
+  q("#tall").onchange=()=>{qa(".rc").forEach(c=>c.checked=q("#tall").checked);split()};
+  qa(".rc").forEach(c=>c.onchange=()=>{if(!c.checked)amt(c).value="";upd()});
+  qa(".ra").forEach(a=>a.oninput=()=>{const c=q(`.rc[data-id="${a.dataset.id}"]`);if(num(a.value)>0)c.checked=true;upd()});
+  q("#tt").oninput=q("#tk").oninput=upd;
+  q("#tsplit").onclick=split;
+  q("#tsave").onclick=()=>{
+    const err=m=>{q("#terr").textContent=m},t=num(q("#tt").value),k=num(q("#tk").value);
+    if(!t)return err("Enter the total amount.");
+    if(k>t)return err("The amount kept cannot be more than the total.");
+    const parts=sel().map(c=>({id:c.dataset.id,amt:num(amt(c).value)}));
+    if(!parts.length)return err("Choose at least one person to give money to.");
+    if(parts.some(p=>p.amt<=0))return err("Enter an amount for every selected person.");
+    if(Math.abs(sum(parts,p=>p.amt)-(t-k))>0.01)return err("The amounts must add up to "+inr(t-k)+" (total minus what Father keeps).");
+    const src=q("#ts").value==="Other"&&q("#tso").value.trim()?q("#tso").value.trim():q("#ts").value,gid=uid(),now=Date.now();
+    parts.forEach((p,i)=>{save({id:uid(),type:"topup",amount:p.amt,kept:i===0?k:0,total:i===0?t:0,group:gid,source:src,to:p.id,by:meId,note:q("#tn").value.trim(),status:"pending",ts:now+i});notify(p.id,mem(meId).name+" added money for you. Please confirm you received it.")});
+    d.close();
+  };
+  const req=reqId?events.find(e=>e.id===reqId):null;
+  if(req){q("#tt").value=req.amount;q("#tn").value=req.reason||"";q("h2").textContent="Add money (request from "+mem(req.from).name+")"}
+  f.onsubmit=null;upd();d.showModal();
+}
+function poolRows(){
+  const rows=[];
+  events.forEach(e=>{
+    if(e.type==="topup"&&e.status==="confirmed")rows.push({ts:e.ts,t:"Money added"+(e.to?" to "+mem(e.to).name:""),d:e.source||"",in:e.amount,out:0});
+    if(e.type==="carry")rows.push({ts:e.ts,t:"Balance carried forward",d:e.note||"",in:e.amount>0?e.amount:0,out:e.amount<0?-e.amount:0});
+    if(e.type==="take"&&poolTk(e)){
+      rows.push({ts:e.ts,t:"Taken by "+mem(e.member).name,d:e.purpose||"",in:0,out:e.amount});
+      rets(e).filter(r=>r.s==="confirmed").forEach(r=>rows.push({ts:r.ts,t:"Returned by "+mem(e.member).name,d:e.purpose||"",in:r.amt,out:0}));
+    }
+  });
+  rows.sort((a,b)=>a.ts-b.ts);
+  let bal=0;rows.forEach(r=>{bal+=r.in-r.out;r.bal=bal});
+  return rows;
+}
+function tbl(h,r,f){
+  const cols=h.length;
+  return `<div class="card tw"><table><tr>${h.map(x=>`<th>${esc(x)}</th>`).join("")}</tr>${r.map(c=>`<tr>${c.map(v=>`<td>${esc(v)}</td>`).join("")}</tr>`).join("")||`<tr><td class="mu" colspan="${cols}">No entries</td></tr>`}${f&&r.length?`<tr>${f.map(v=>`<td><b>${esc(v)}</b></td>`).join("")}</tr>`:""}</table></div>`;
+}
+function ledgers(){
+  const inM=e=>ym(e.ts)===rm,asc=(a,b)=>a.ts-b.ts;
+  const T=by("take").filter(inM).sort(asc),U=by("topup").filter(inM).sort(asc),B=by("borrow").filter(inM).sort(asc);
+  const ret=t=>sum(rets(t).filter(r=>r.s==="confirmed"),r=>r.amt);
+  const all=poolRows(),before=all.filter(r=>ym(r.ts)<rm),mine=all.filter(inM),open=before.length?before[before.length-1].bal:0;
+  return `<h2>Ledger: taken, spent and in hand</h2>`+tbl(["Date","Person","Purpose","Taken","Spent","In hand"],T.map(t=>[dt(t.ts),mem(t.member).name,ptxt(t),inr(t.amount),inr(t.spent),inr(hand(t))]),["","","Total",inr(sum(T.filter(poolTk),t=>t.amount)),inr(sum(T,t=>t.spent)),inr(sum(T,hand))])
+  +`<h2>Ledger: money added</h2>`+tbl(["Date","From","Given to","Source","Amount","Father kept","Status"],U.map(x=>[dt(x.ts),mem(x.by).name,x.to?mem(x.to).name:"-",x.source||"-",inr(x.amount),x.kept?inr(x.kept):"-",x.status]),["","","","Total confirmed",inr(sum(U.filter(x=>x.status==="confirmed"),x=>x.amount)),"",""])
+  +`<h2>Ledger: pool balance</h2>`+tbl(["Date","Entry","Details","Money in","Money out","Balance"],[["","Opening balance","","","",inr(open)],...mine.map(r=>[dt(r.ts),r.t,r.d,r.in?inr(r.in):"",r.out?inr(r.out):"",inr(r.bal)])])
+  +`<h2>Ledger: borrowing</h2>`+tbl(["Date","Person","From","Purpose","Borrowed","Repaid","Owed"],B.map(b=>[dt(b.ts),mem(b.member).name,b.source,b.reason,inr(b.amount),inr(b.repaid),inr(owed(b))]),["","","","Total",inr(sum(B,b=>b.amount)),inr(sum(B,b=>b.repaid)),inr(sum(B,owed))]);
+}
 function report(){
   const d=repData(),rows=o=>Object.entries(o).map(([k,v])=>`<tr><td>${esc(k)}</td><td>${inr(v)}</td></tr>`).join("")||'<tr><td class="mu">None</td><td></td></tr>';
   return `<div class="row noprint"><input type="month" value="${rm}" style="width:auto" onchange="rm=this.value||rm;draw()"><button onclick="window.print()">Print / Save PDF</button></div>
   <h2>Report: ${esc(mlabel())}</h2>
   <div class="card tw"><table><tr><td>Money added (confirmed)</td><td>${inr(d.added)}</td></tr><tr><td>Money taken</td><td>${inr(d.taken)}</td></tr><tr><td>Spent</td><td>${inr(d.spent)}</td></tr><tr><td>Returned to pool (confirmed)</td><td>${inr(d.ret)}</td></tr><tr><td><b>Pool balance now</b></td><td><b>${inr(pool())}</b></td></tr></table></div>
-  <h2>Spent by purpose</h2><div class="card tw"><table>${rows(d.cat)}</table></div>
-  <h2>By person</h2><div class="card tw"><table><tr><th>Name</th><th>Taken</th><th>Spent</th><th>In hand</th></tr>${d.per.map(r=>`<tr><td>${esc(r[0])}</td><td>${inr(r[1])}</td><td>${inr(r[2])}</td><td>${inr(r[3])}</td></tr>`).join("")||'<tr><td class="mu">No entries</td><td></td><td></td><td></td></tr>'}</table></div>
-  <h2>Borrowed this month</h2><div class="card tw"><table>${rows(d.bs)}</table></div>
+  ${ledgers()}
   <h2>Still to give back (all time)</h2><div class="card tw"><table>${rows(Object.fromEntries(Object.entries(d.ow).filter(e=>e[1]>0)))}</table></div>`+(role()==="father"?`<h2 class="noprint">Delete data (Father only)</h2><div class="card noprint"><p class="mu">Deleting removes data from the database, so it disappears on every phone at once. Nothing is downloaded or saved first, so deleted data cannot be recovered. You must enter your own password to confirm.</p><div class="row"><button onclick="A.delMonth()">Delete finished entries up to ${esc(mlabel())}</button><button style="color:var(--er)" onclick="A.delAll()">Delete everything (keep pool balance)</button><button style="color:var(--er)" onclick="A.delData()">Delete all data (including pool balance)</button></div><p class="mu">"Finished entries" keeps the pool balance, money still in hand, pending items and unpaid borrowings. "Delete everything" removes all entries but still carries the pool balance forward, so the balance does not change. Money held by members and borrowing records are erased. Members and passwords stay. "Delete all data" removes everything including the pool balance, so the pool becomes zero.</p></div>`:"");
 }
 function draw(){
   if(!meId||!members.find(m=>m.id===meId)){memberLogin();return}
   const n=inbox().length;
+  if(tab==="rep"&&role()!=="father")tab="home";
   $("#who").innerHTML=`<span class="mu">${esc(mem(meId).name)}</span> <button class="s" onclick="A.changePw()">Password</button> <button class="s" onclick="setMe('')">Log out</button>`;
-  const T=[["home","Home"+(n?`<span class="badge">${n}</span>`:"")],["exp","Expenses"],["bor","Borrowed"],["rep","Report"],["ppl","People"]];
+  const T=[["home","Home"+(n?`<span class="badge">${n}</span>`:"")],["exp","Expenses"],["bor","Borrowed"],["rep","Report"],["ppl","People"]].filter(t=>t[0]!=="rep"||role()==="father");
   const body=({home,exp:expenses,bor:borrowed,rep:report,ppl:people}[tab])();
   $("#app").innerHTML=`<div class="tabs">${T.map(t=>`<button class="${tab===t[0]?"on":""}" onclick="tab='${t[0]}';draw()">${t[1]}</button>`).join("")}</div>${body}`;
 }
@@ -267,8 +397,7 @@ async function doMember(){
 }
 
 // ===== PASTE YOUR FIREBASE SETTINGS HERE (see README) =====
-const FB={apiKey:"AIzaSyCl0vQan3s5wZEQKMblNEfJ_HydmpFuSpw",authDomain:"family-wallet-317c0.firebaseapp.com",projectId:"family-wallet-317c0",appId:"1:775772125817:web:796a2ccc67e5b1b48f72a8"};
-const FAMILY_EMAIL="family@wallet.example.com"; // the login you create in Firebase
+const FB={apiKey:"AIzaSyCl0vQan3s5wZEQKMblNEfJ_HydmpFuSpw",authDomain:"family-wallet-317c0.firebaseapp.com",projectId:"family-wallet-317c0",appId:"1:775772125817:web:796a2ccc67e5b1b48f72a8"};const FAMILY_EMAIL="family@wallet.example.com"; // the login you create in Firebase
 // ==========================================================
 let fbAuth,fdb,unsub=[];
 const loginView=m=>{$("#app").innerHTML=`<div class="card"><h2 style="margin-top:0">Family login</h2><p class="mu">${esc(m||"Enter the family password.")}</p><input id="pw" type="password" placeholder="Family password" onkeydown="if(event.key==='Enter')doLogin()"><div class="row"><button class="p" onclick="doLogin()">Enter</button></div></div>`};
