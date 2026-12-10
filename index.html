@@ -433,9 +433,9 @@ function salaryCalc(h,mo){
   const doc=attend.find(a=>a.id===h.id+"_"+mo)||{},v=Object.values(doc.days||{});
   const P=v.filter(x=>x==="P").length,H=v.filter(x=>x==="H").length,A=v.filter(x=>x==="A").length;
   const absent=A+H/2,extra=doc.extra||0,allowed=LEAVES+extra,cut=Math.max(0,absent-allowed);
-  const sal=h.salary||0,rate=sal/dim,ded=r2(cut*rate),net=r2(Math.max(0,sal-ded));
+  const sal=h.salary||0,rate=sal/dim,ded=r2(cut*rate),worked=P+H/2,paidLeave=Math.min(absent,allowed),paid=worked+paidLeave,net=r2(rate*paid);
   const given=sum(by("helppay").filter(x=>x.helper===h.id&&ym(x.ts)===mo),x=>x.amount);
-  return{dim,P,H,A,absent,extra,allowed,cut,sal,rate,ded,net,given,left:r2(net-given)};
+  return{dim,P,H,A,absent,extra,allowed,cut,sal,rate,ded,worked,paidLeave,paid,net,given,left:r2(net-given)};
 }
 function bulkAtt(){
   if(!helpers.length)return alert("Add a house help first.");
@@ -500,16 +500,17 @@ function househelp(){
   <div class="row"><input type="month" value="${hm}" style="width:auto" onchange="hm=this.value||hm;draw()"></div>
   ${helpers.length?`<div class="card tw"><table><tr><th style="position:sticky;left:0;background:var(--card)">Name</th>${Array.from({length:days},(_,i)=>`<th style="text-align:center;padding:4px 7px">${i+1}</th>`).join("")}<th>P</th><th>H</th><th>A</th><th>Days</th></tr>${rows}</table></div><p class="mu">P = present, H = half day, A = absent, · = not marked. Days = present + half of half days.</p>`:""}
   ${helpers.length?`<h2>Salary: ${esc(lab)}</h2>`+helpers.map(h=>{const c=salaryCalc(h,hm);return `<div class="card"><div class="item"><b>${esc(h.name)}</b><span class="mu">Monthly salary ${inr(c.sal)} · per day ${inr(c.rate)}</span></div>
-   <div class="big ${c.sal?"ok":""}">${inr(c.net)}</div><div class="mu">Salary to pay for ${esc(lab)}</div>
+   <div class="big ${c.sal?"ok":""}">${inr(c.net)}</div><div class="mu">Salary earned so far for ${esc(lab)}</div>
    <table><tr><td>Present / Half / Absent days</td><td>${c.P} / ${c.H} / ${c.A}</td></tr>
-   <tr><td>Leave counted (absent + half of half days)</td><td>${c.absent}</td></tr>
-   <tr><td>Free leaves (${LEAVES} + ${c.extra} extra granted)</td><td>${c.allowed}</td></tr>
-   <tr><td>Days cut from salary</td><td class="${c.cut?"bad":"ok"}">${c.cut}</td></tr>
-   <tr><td>Amount cut</td><td>${inr(c.ded)}</td></tr>
+   <tr><td>Days worked (present + half of half days)</td><td>${c.worked}</td></tr>
+   <tr><td>Free paid leave used (${LEAVES} + ${c.extra} extra granted = ${c.allowed})</td><td>${c.paidLeave}</td></tr>
+   <tr><td>Total days paid × ${inr(c.rate)} per day</td><td>${c.paid}</td></tr>
+   <tr><td>Leave beyond free days (not paid)</td><td class="${c.cut?"bad":"ok"}">${c.cut}</td></tr>
+   <tr><td>Amount lost for extra leave</td><td>${inr(c.ded)}</td></tr>
    <tr><td>Already given this month</td><td>${inr(c.given)}</td></tr>
    <tr><td><b>Still to give</b></td><td><b>${inr(c.left)}</b></td></tr></table>
    ${c.sal?"":'<p class="bad">Salary is not set. Tap "Set salary" below.</p>'}
-   <div class="row"><button class="s" onclick="A.grantLeave('${h.id}')">Grant extra leave</button><button class="s" onclick="A.setSalary('${h.id}')">Set salary</button></div></div>`}).join("")+'<p class="mu">Each house help gets '+LEAVES+' free leave days a month. A half day counts as half a leave. Only leave beyond the free days is cut, at salary ÷ days in the month per day. Unmarked days are not cut. Use "Grant extra leave" to allow more paid leave.</p>':""}
+   <div class="row"><button class="s" onclick="A.grantLeave('${h.id}')">Grant extra leave</button><button class="s" onclick="A.setSalary('${h.id}')">Set salary</button></div></div>`}).join("")+'<p class="mu">Each house help gets '+LEAVES+' free leave days a month. Salary = per day amount (salary ÷ days in the month) × days present, plus half of half days, plus paid leave up to the free days. Leave beyond the free days is not paid (a half day absent counts as half a leave). Unmarked days are not counted yet. Use "Grant extra leave" to allow more paid leave.</p>':""}
   ${attend.length?`<div class="row"><button style="color:var(--er)" onclick="A.delAtt(false)">Delete attendance of ${esc(lab)}</button><button style="color:var(--er)" onclick="A.delAtt(true)">Delete all attendance</button></div>`:""}
   <h2>House helps</h2>${helpers.map(h=>`<div class="card item"><span><b>${esc(h.name)}</b>${h.phone?`<br><span class="mu">${esc(h.phone)}</span>`:""}<br><span class="mu">Salary ${inr(h.salary)} a month</span></span><span><button class="s" onclick="A.setSalary('${h.id}')">Salary</button> <button class="s" onclick="A.rmHelper('${h.id}')">Remove</button></span></div>`).join("")||'<div class="card mu">None.</div>'}
   <h2>Money given to house help: ${esc(lab)}</h2>${tbl(["Date","House help","Amount","Note"],pays.map(x=>[dt(x.ts),x.hname,inr(x.amount),x.note||""]),["","Total",inr(sum(pays,x=>x.amount)),""])}`;
