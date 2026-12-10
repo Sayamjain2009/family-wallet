@@ -169,9 +169,17 @@ const A={
  declineReq(id){const r=events.find(e=>e.id===id);if(!r||!confirm("Decline this request from "+mem(r.from).name+"?"))return;patch(id,{status:"declined"});notify(r.from,"Your money request was declined.")},
  addHelper(){ask("Add house help",[{k:"name",l:"Name of house help"},{k:"phone",l:"Phone number (optional)",t:"tel",opt:true,v:""}],o=>fdb.collection("helpers").doc(uid()).set({name:o.name.trim(),phone:(o.phone||"").trim()}))},
  rmHelper(id){const h=helpers.find(x=>x.id===id);if(h&&confirm("Remove "+h.name+" from the list? Past payments stay in the report."))fdb.collection("helpers").doc(id).delete()},
- mark(hid,n){
-  const id=hid+"_"+hm,cur=((attend.find(a=>a.id===id)||{}).days||{})[n]||"",nx={"":"P",P:"A",A:"H",H:""}[cur];
-  fdb.collection("attendance").doc(id).set({helper:hid,month:hm,days:{[n]:nx}},{merge:true});
+ async saveAtt(){
+  const mo=hdate.slice(0,7),n=Number(hdate.slice(8));
+  const todo=helpers.filter(h=>attSel[h.id]&&!(((attend.find(a=>a.id===h.id+"_"+mo)||{}).days||{})[n]));
+  if(!todo.length)return alert("Choose Present, Absent or Half day for at least one house help first.");
+  const b=fdb.batch();
+  todo.forEach(h=>b.set(fdb.collection("attendance").doc(h.id+"_"+mo),{helper:h.id,month:mo,days:{[n]:attSel[h.id]}},{merge:true}));
+  try{await b.commit();todo.forEach(h=>delete attSel[h.id]);alert("Attendance saved for "+todo.length+" house help"+(todo.length>1?"s":"")+".")}catch(e){alert("Could not save: "+e.message)}
+ },
+ undoAtt(hid){
+  const h=helpers.find(x=>x.id===hid),mo=hdate.slice(0,7),n=Number(hdate.slice(8));if(!h)return;
+  confirmPw("Undo the saved attendance of "+h.name+" for "+hdate.split("-").reverse().join("-")+".",()=>fdb.collection("attendance").doc(hid+"_"+mo).set({days:{[n]:""}},{merge:true}),"Undo attendance");
  },
  payHelper(){
   if(!helpers.length)return alert("Add a house help first.");
@@ -268,10 +276,10 @@ const closedEv=e=>{
   if(e.type==="borrow")return owed(e)<=1e-9;
   return false;
 };
-function confirmPw(msg,go){
+function confirmPw(msg,go,title){
   const m=mem(meId);
   if(!m.pin)return alert("Set your own password first (tap Password at the top), then try again.");
-  ask("Confirm delete",[{k:"pw",l:msg+" Enter YOUR password to confirm.",t:"password"}],async o=>{
+  ask(title||"Confirm delete",[{k:"pw",l:msg+" Enter YOUR password to confirm.",t:"password"}],async o=>{
     if(await sha(o.pw)!==m.pin)return alert("Wrong password. Nothing was deleted.");
     go();
   });
@@ -397,17 +405,27 @@ function ledgers(){
   +`<h2>Ledger: money given to house help</h2>`+tbl(["Date","House help","Phone","Amount","Note"],H.map(x=>[dt(x.ts),x.hname,x.hphone||"",inr(x.amount),x.note||""]),["","","Total",inr(sum(H,x=>x.amount)),""])
   +`<h2>House help attendance</h2>`+tbl(["House help","Present","Half day","Absent"],helpers.map(h=>{const d=(attend.find(a=>a.id===h.id+"_"+rm)||{}).days||{},v=Object.values(d);return[h.name,v.filter(z=>z==="P").length,v.filter(z=>z==="H").length,v.filter(z=>z==="A").length]}));
 }
+const today0=()=>{const d=new Date();return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0")};
+let hdate=today0(),attSel={};
 function househelp(){
-  const [y,mo]=hm.split("-").map(Number),days=new Date(y,mo,0).getDate(),tn=ym(Date.now())===hm?new Date().getDate():0;
-  const lab=new Date(y,mo-1,1).toLocaleDateString("en-IN",{month:"long",year:"numeric"});
+  const mo=hdate.slice(0,7),n=Number(hdate.slice(8)),[y,mn]=hm.split("-").map(Number),days=new Date(y,mn,0).getDate();
+  const lab=new Date(y,mn-1,1).toLocaleDateString("en-IN",{month:"long",year:"numeric"});
+  const nice=new Date(hdate+"T00:00:00").toLocaleDateString("en-IN",{weekday:"long",day:"numeric",month:"long",year:"numeric"});
+  const nm={P:"Present",A:"Absent",H:"Half day"},cls=v=>v==="P"?"ok":v==="A"?"bad":v==="H"?"pend":"";
+  const dayv=h=>((attend.find(a=>a.id===h.id+"_"+mo)||{}).days||{})[n]||"";
+  const entry=helpers.map(h=>{const v=dayv(h);return `<div class="card item" style="align-items:center"><b>${esc(h.name)}</b>${v?`<span><span class="tag ${cls(v)}">✔ ${nm[v]} (saved)</span> <button class="s" onclick="A.undoAtt('${h.id}')">Undo</button></span>`:`<select style="width:auto;min-width:140px" onchange="attSel['${h.id}']=this.value">${[["","Not marked"],["P","Present"],["A","Absent"],["H","Half day"]].map(o=>`<option value="${o[0]}" ${attSel[h.id]===o[0]?"selected":""}>${o[1]}</option>`).join("")}</select>`}</div>`}).join("");
   const cnt=(d,v)=>Object.values(d).filter(x=>x===v).length;
   const rows=helpers.map(h=>{const d=(attend.find(a=>a.id===h.id+"_"+hm)||{}).days||{};
-    return `<tr><td style="white-space:nowrap"><b>${esc(h.name)}</b></td>${Array.from({length:days},(_,i)=>{const n=i+1,v=d[n]||"";return `<td style="padding:2px"><button class="s ${v==="P"?"ok":v==="A"?"bad":v==="H"?"pend":""}" style="min-width:30px;padding:4px 0;${n===tn?"border-color:var(--tx)":""}" onclick="A.mark('${h.id}',${n})">${v||"·"}</button></td>`}).join("")}<td>${cnt(d,"P")}</td><td>${cnt(d,"H")}</td><td>${cnt(d,"A")}</td></tr>`}).join("");
+    return `<tr><td style="position:sticky;left:0;background:var(--card);white-space:nowrap"><b>${esc(h.name)}</b></td>${Array.from({length:days},(_,i)=>{const k=i+1,v=d[k]||"";return `<td class="${cls(v)}" style="text-align:center;padding:4px 7px;font-weight:600">${v||"·"}</td>`}).join("")}<td>${cnt(d,"P")}</td><td>${cnt(d,"H")}</td><td>${cnt(d,"A")}</td><td><b>${cnt(d,"P")+cnt(d,"H")/2}</b></td></tr>`}).join("");
   const pays=by("helppay").filter(x=>ym(x.ts)===hm).sort((a,b)=>a.ts-b.ts);
-  return `<div class="row"><input type="month" value="${hm}" style="width:auto" onchange="hm=this.value||hm;draw()"><button class="p" onclick="A.addHelper()">+ Add house help</button><button onclick="A.payHelper()">Money given to house help</button></div>
-  <h2>Attendance: ${esc(lab)}</h2>
-  <p class="mu">Tap a day to change it: P = present, A = absent, H = half day, · = not marked.</p>
-  ${helpers.length?`<div class="card tw"><table><tr><th>Name</th>${Array.from({length:days},(_,i)=>`<th style="padding:2px;text-align:center">${i+1}</th>`).join("")}<th>P</th><th>H</th><th>A</th></tr>${rows}</table></div>`:'<div class="card mu">No house help added yet. Tap "+ Add house help".</div>'}
+  return `<div class="row"><button class="p" onclick="A.addHelper()">+ Add house help</button><button onclick="A.payHelper()">Money given to house help</button></div>
+  <h2>Mark attendance</h2>
+  <div class="card"><label>Date</label><input type="date" value="${hdate}" max="${today0()}" style="width:auto" onchange="hdate=this.value||hdate;hm=hdate.slice(0,7);draw()"><p class="mu">${esc(nice)}</p>
+  ${helpers.length?entry:'<p class="mu">No house help added yet. Tap "+ Add house help".</p>'}
+  ${helpers.length?'<div class="row"><button class="p" onclick="A.saveAtt()">Save attendance</button></div><p class="mu">Saved entries are locked. To change a mistake, tap Undo and enter your password.</p>':""}</div>
+  <h2>Attendance sheet: ${esc(lab)}</h2>
+  <div class="row"><input type="month" value="${hm}" style="width:auto" onchange="hm=this.value||hm;draw()"></div>
+  ${helpers.length?`<div class="card tw"><table><tr><th style="position:sticky;left:0;background:var(--card)">Name</th>${Array.from({length:days},(_,i)=>`<th style="text-align:center;padding:4px 7px">${i+1}</th>`).join("")}<th>P</th><th>H</th><th>A</th><th>Days</th></tr>${rows}</table></div><p class="mu">P = present, H = half day, A = absent, · = not marked. Days = present + half of half days.</p>`:""}
   <h2>House helps</h2>${helpers.map(h=>`<div class="card item"><span><b>${esc(h.name)}</b>${h.phone?`<br><span class="mu">${esc(h.phone)}</span>`:""}</span><button class="s" onclick="A.rmHelper('${h.id}')">Remove</button></div>`).join("")||'<div class="card mu">None.</div>'}
   <h2>Money given to house help: ${esc(lab)}</h2>${tbl(["Date","House help","Amount","Note"],pays.map(x=>[dt(x.ts),x.hname,inr(x.amount),x.note||""]),["","Total",inr(sum(pays,x=>x.amount)),""])}`;
 }
