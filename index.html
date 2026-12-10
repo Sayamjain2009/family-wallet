@@ -181,6 +181,14 @@ const A={
   const h=helpers.find(x=>x.id===hid),mo=hdate.slice(0,7),n=Number(hdate.slice(8));if(!h)return;
   confirmPw("Undo the saved attendance of "+h.name+" for "+hdate.split("-").reverse().join("-")+".",()=>fdb.collection("attendance").doc(hid+"_"+mo).set({days:{[n]:""}},{merge:true}),"Undo attendance");
  },
+ delAtt(all){
+  const lab=new Date(hm+"-01T00:00:00").toLocaleDateString("en-IN",{month:"long",year:"numeric"});
+  const docs=attend.filter(a=>all||a.id.endsWith("_"+hm));
+  if(!docs.length)return alert(all?"There is no attendance to delete.":"There is no attendance saved for "+lab+".");
+  confirmPw("Delete "+(all?"ALL saved attendance (every month) for all house helps":"all saved attendance of "+lab+" for all house helps")+". This cannot be undone.",async()=>{
+    try{for(let i=0;i<docs.length;i+=400){const b=fdb.batch();docs.slice(i,i+400).forEach(a=>b.delete(fdb.collection("attendance").doc(a.id)));await b.commit()}alert("Attendance deleted.")}catch(e){alert("Delete failed: "+e.message)}
+  },"Delete attendance");
+ },
  payHelper(){
   if(!helpers.length)return alert("Add a house help first.");
   ask("Money given to a house help",[{k:"h",l:"House help",o:helpers.map(h=>({v:h.id,t:h.name}))},{k:"amount",l:"Amount (₹)",t:"number"},{k:"note",l:"Note (for example: advance, salary)",t:"text",opt:true,v:""}],async o=>{
@@ -426,6 +434,7 @@ function househelp(){
   <h2>Attendance sheet: ${esc(lab)}</h2>
   <div class="row"><input type="month" value="${hm}" style="width:auto" onchange="hm=this.value||hm;draw()"></div>
   ${helpers.length?`<div class="card tw"><table><tr><th style="position:sticky;left:0;background:var(--card)">Name</th>${Array.from({length:days},(_,i)=>`<th style="text-align:center;padding:4px 7px">${i+1}</th>`).join("")}<th>P</th><th>H</th><th>A</th><th>Days</th></tr>${rows}</table></div><p class="mu">P = present, H = half day, A = absent, · = not marked. Days = present + half of half days.</p>`:""}
+  ${attend.length?`<div class="row"><button style="color:var(--er)" onclick="A.delAtt(false)">Delete attendance of ${esc(lab)}</button><button style="color:var(--er)" onclick="A.delAtt(true)">Delete all attendance</button></div>`:""}
   <h2>House helps</h2>${helpers.map(h=>`<div class="card item"><span><b>${esc(h.name)}</b>${h.phone?`<br><span class="mu">${esc(h.phone)}</span>`:""}</span><button class="s" onclick="A.rmHelper('${h.id}')">Remove</button></div>`).join("")||'<div class="card mu">None.</div>'}
   <h2>Money given to house help: ${esc(lab)}</h2>${tbl(["Date","House help","Amount","Note"],pays.map(x=>[dt(x.ts),x.hname,inr(x.amount),x.note||""]),["","Total",inr(sum(pays,x=>x.amount)),""])}`;
 }
