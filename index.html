@@ -152,10 +152,10 @@ const A={
   const r=events.find(e=>e.id===id);if(!r||r.status!=="open")return;
   const mine=Math.max(0,handOf(meId)),max=Math.min(mine,r.amount),X=mem(r.from).name;
   if(max<=1e-9){
-    if(confirm(X+" asked you for "+inr(r.amount)+" ("+r.reason+").\nYou have no money in hand to give, so the full "+inr(r.amount)+" will be requested from Father and Mother for "+X+".\n\nAccept?"))transfer(r,0);
+    if(confirm(X+" asked you for "+inr(r.amount)+" ("+r.reason+").\nYou have no money in hand, so you give the full "+inr(r.amount)+" from your own money and Father and Mother are asked to pay you back.\n\nAccept?"))transfer(r,0);
     return;
   }
-  ask("Accept request from "+X,[{k:"g",l:X+" asked for "+inr(r.amount)+". You have "+inr(mine)+" in hand. Amount to give from your hand (enter the full original amount, at most "+max+"). Whatever is not covered is requested from Father and Mother for "+X+".",t:"number",v:max}],async o=>{
+  ask("Accept request from "+X,[{k:"g",l:X+" asked for "+inr(r.amount)+". You have "+inr(mine)+" in hand. Amount to give from your hand (enter the full original amount, at most "+max+"). You give the rest from your own money, and Father and Mother are asked to pay you back.",t:"number",v:max}],async o=>{
     const g=num(o.g);
     if(g>max+1e-9)return alert("You can give at most "+inr(max)+" from your hand.");
     await transfer(r,g);
@@ -186,8 +186,8 @@ function inbox(){
   if(r==="mother"){
     by("take").forEach(t=>rets(t).forEach((x,i)=>x.s==="pending"&&L.push(`<div class="item"><span>${esc(mem(t.member).name)} returned ${inr(x.amt)}</span><span><button class="s p" onclick="A.confirmRet('${t.id}',${i},'confirmed')">Confirm</button> <button class="s" onclick="A.confirmRet('${t.id}',${i},'disputed')">Dispute</button></span></div>`)));
   }
-  if(r==="father"||r==="mother")by("request").filter(x=>x.status==="open"&&x.from!==meId).forEach(x=>L.push(`<div class="item"><span>🔔 ${esc(mem(x.from).name)} requests ${inr(x.amount)}: ${esc(x.reason)}${pool()<x.amount-1e-9?`<br><span class="bad">The pool has only ${inr(pool())}. Father needs to add money.</span>`:""}</span><span><button class="s p" onclick="A.approveReq('${x.id}')">Approve</button>${r==="father"?` <button class="s" onclick="topupDialog('${x.id}')">Add money</button>`:""} <button class="s" onclick="A.declineReq('${x.id}')">Decline</button></span></div>`));
-  by("peer").filter(x=>x.status==="open"&&x.from!==meId&&(x.to===meId||x.to==="all")&&!(x.declinedBy||[]).includes(meId)).forEach(x=>{const h=handOf(meId);L.push(`<div class="item"><span>🤝 ${esc(mem(x.from).name)} asks you for ${inr(x.amount)}: ${esc(x.reason)}<br><span class="mu">You have ${inr(h)} in hand. If you accept, you give ${inr(Math.min(Math.max(h,0),x.amount))} from your hand${x.amount-Math.min(Math.max(h,0),x.amount)>1e-9?` and ${inr(x.amount-Math.min(Math.max(h,0),x.amount))} is requested from Father and Mother for ${esc(mem(x.from).name)}`:""}.</span></span><span><button class="s p" onclick="A.give('${x.id}')">Accept</button> <button class="s" onclick="A.declinePeer('${x.id}')">Decline</button></span></div>`)});
+  if(r==="father"||r==="mother")by("request").filter(x=>x.status==="open"&&x.from!==meId).forEach(x=>L.push(`<div class="item"><span>🔔 ${esc(mem(x.from).name)} requests ${inr(x.amount)}: ${esc(x.reason)}${x.forId?` <span class="mu">(money given to ${esc(mem(x.forId).name)})</span>`:""}${pool()<x.amount-1e-9?`<br><span class="bad">The pool has only ${inr(pool())}. Father needs to add money.</span>`:""}</span><span><button class="s p" onclick="A.approveReq('${x.id}')">Approve</button>${r==="father"?` <button class="s" onclick="topupDialog('${x.id}')">Add money</button>`:""} <button class="s" onclick="A.declineReq('${x.id}')">Decline</button></span></div>`));
+  by("peer").filter(x=>x.status==="open"&&x.from!==meId&&(x.to===meId||x.to==="all")&&!(x.declinedBy||[]).includes(meId)).forEach(x=>{const h=handOf(meId),gv=Math.min(Math.max(h,0),x.amount),rest=x.amount-gv;L.push(`<div class="item"><span>🤝 ${esc(mem(x.from).name)} asks you for ${inr(x.amount)}: ${esc(x.reason)}<br><span class="mu">You have ${inr(h)} in hand. If you accept, you give ${inr(gv)} from your hand${rest>1e-9?` and ${inr(rest)} from your own money, and Father and Mother are asked to pay you back ${inr(rest)}`:""}.</span></span><span><button class="s p" onclick="A.give('${x.id}')">Accept</button> <button class="s" onclick="A.declinePeer('${x.id}')">Decline</button></span></div>`)});
   if(r==="father"){
     by("topup").filter(x=>x.status==="disputed").forEach(x=>L.push(`<div class="item"><span class="bad">Disputed top-up ${inr(x.amount)} (${dt(x.ts)}), please check with mother</span><span><button class="s p" onclick="A.confirmTop('${x.id}','pending')">Solved</button> <button class="s" onclick="if(confirm('Cancel this top-up? It will not count in the pool.'))A.confirmTop('${x.id}','cancelled')">By mistake</button></span></div>`));
   }
@@ -278,12 +278,12 @@ async function transfer(r,g){
         const x=Math.min(hand(t),left);left-=x;
         tx.update(E(t.id),{gave:(t.gave||0)+x,gnote:(t.gnote?t.gnote+"; ":"")+"gave "+inr(x)+" to "+mem(X).name});
       });
-      if(g>1e-9)tx.set(E(uid()),{type:"take",member:X,amount:g,purpose:r.reason,spent:0,rets:[],src:"transfer",from:Y,ts:now});
+      tx.set(E(uid()),{type:"take",member:X,amount:r.amount,purpose:r.reason,spent:0,rets:[],src:"transfer",from:Y,ts:now});
       tx.update(E(r.id),{status:"done",gaveAmt:g,gaveBy:Y});
-      if(def>1e-9)tx.set(E(uid()),{type:"request",from:X,amount:def,reason:"For "+mem(X).name+": "+(g>1e-9?"short by "+inr(def)+" after "+mem(Y).name+" gave "+inr(g):mem(Y).name+" accepted but had no money in hand")+". "+(r.reason||""),status:"open",ts:now+1});
+      if(def>1e-9)tx.set(E(uid()),{type:"request",from:Y,forId:X,amount:def,reason:r.reason||"",status:"open",ts:now+1});
     });
-    notify(X,g>1e-9?mem(Y).name+" gave you money.":mem(Y).name+" accepted your request. Father and Mother were asked for the money.");
-    if(def>1e-9)members.filter(m=>(m.role==="father"||m.role==="mother")&&m.id!==X).forEach(m=>notify(m.id,mem(X).name+" still needs money. Open Family Wallet."));
+    notify(X,mem(Y).name+" gave you "+inr(r.amount)+".");
+    if(def>1e-9)members.filter(m=>(m.role==="father"||m.role==="mother")&&m.id!==Y).forEach(m=>notify(m.id,mem(Y).name+" gave "+mem(X).name+" money and needs to be paid back. Open Family Wallet."));
   }catch(e){alert(e.message)}
 }
 function topupDialog(reqId,need){
@@ -326,7 +326,7 @@ function topupDialog(reqId,need){
     d.close();
   };
   const req=reqId?events.find(e=>e.id===reqId):null;
-  if(req){q("#tt").value=need||req.amount;q("#tn").value=req.reason||"";q("h2").textContent="Add money (request from "+mem(req.from).name+")";q("h2").insertAdjacentHTML("afterend",''+(need?'<p class="bad">The pool does not have enough. Add at least '+inr(need)+' more.</p>':'')+'<p class="mu">After the person you give it to confirms receipt, come back and tap Approve on this request.</p>')}
+  if(req){q("#tt").value=need||req.amount;q("#tn").value=req.reason||"";const c0=q(`.rc[data-id="${req.from}"]`);if(c0){c0.checked=true;amt(c0).value=need||req.amount}q("h2").textContent="Add money for "+mem(req.from).name+"'s request";q("h2").insertAdjacentHTML("afterend",''+(need?'<p class="bad">The pool does not have enough. Add at least '+inr(need)+' more.</p>':'')+'<p class="mu">After the person you give it to confirms receipt, come back and tap Approve on this request.</p>')}
   f.onsubmit=null;upd();d.showModal();
 }
 function poolRows(){
@@ -401,7 +401,8 @@ async function doMember(){
 }
 
 // ===== PASTE YOUR FIREBASE SETTINGS HERE (see README) =====
-const FB={apiKey:"AIzaSyCl0vQan3s5wZEQKMblNEfJ_HydmpFuSpw",authDomain:"family-wallet-317c0.firebaseapp.com",projectId:"family-wallet-317c0",appId:"1:775772125817:web:796a2ccc67e5b1b48f72a8"};const FAMILY_EMAIL="family@wallet.example.com"; // the login you create in Firebase
+const FB={apiKey:"AIzaSyCl0vQan3s5wZEQKMblNEfJ_HydmpFuSpw",authDomain:"family-wallet-317c0.firebaseapp.com",projectId:"family-wallet-317c0",appId:"1:775772125817:web:796a2ccc67e5b1b48f72a8"};
+const FAMILY_EMAIL="family@wallet.example.com"; // the login you create in Firebase
 // ==========================================================
 let fbAuth,fdb,unsub=[];
 const loginView=m=>{$("#app").innerHTML=`<div class="card"><h2 style="margin-top:0">Family login</h2><p class="mu">${esc(m||"Enter the family password.")}</p><input id="pw" type="password" placeholder="Family password" onkeydown="if(event.key==='Enter')doLogin()"><div class="row"><button class="p" onclick="doLogin()">Enter</button></div></div>`};
