@@ -167,6 +167,24 @@ const A={
   else{patch(id,{status:"declined"});notify(r.from,mem(meId).name+" could not give you money.")}
  },
  declineReq(id){const r=events.find(e=>e.id===id);if(!r||!confirm("Decline this request from "+mem(r.from).name+"?"))return;patch(id,{status:"declined"});notify(r.from,"Your money request was declined.")},
+ addHelper(){ask("Add house help",[{k:"name",l:"Name of house help"},{k:"phone",l:"Phone number (optional)",t:"tel",opt:true,v:""}],o=>fdb.collection("helpers").doc(uid()).set({name:o.name.trim(),phone:(o.phone||"").trim()}))},
+ rmHelper(id){const h=helpers.find(x=>x.id===id);if(h&&confirm("Remove "+h.name+" from the list? Past payments stay in the report."))fdb.collection("helpers").doc(id).delete()},
+ mark(hid,n){
+  const id=hid+"_"+hm,cur=((attend.find(a=>a.id===id)||{}).days||{})[n]||"",nx={"":"P",P:"A",A:"H",H:""}[cur];
+  fdb.collection("attendance").doc(id).set({helper:hid,month:hm,days:{[n]:nx}},{merge:true});
+ },
+ payHelper(){
+  if(!helpers.length)return alert("Add a house help first.");
+  ask("Money given to a house help",[{k:"h",l:"House help",o:helpers.map(h=>({v:h.id,t:h.name}))},{k:"amount",l:"Amount (₹)",t:"number"},{k:"note",l:"Note (for example: advance, salary)",t:"text",opt:true,v:""}],async o=>{
+   const a=num(o.amount);if(!a)return;
+   const h=helpers.find(x=>x.id===o.h),mine=by("take").filter(t=>t.member===meId&&hand(t)>1e-9).sort((x,y)=>x.ts-y.ts),have=sum(mine,hand);
+   if(have<a-1e-9&&!confirm("You have only "+inr(have)+" in hand. The full "+inr(a)+" will be recorded, but only "+inr(have)+" can be taken off your money in hand. Continue?"))return;
+   const b=fdb.batch();let left=a;
+   mine.forEach(t=>{if(left<=1e-9)return;const x=Math.min(hand(t),left);left-=x;b.update(fdb.collection("events").doc(t.id),{spent:(t.spent||0)+x,gnote:(t.gnote?t.gnote+"; ":"")+"paid "+inr(x)+" to "+h.name})});
+   b.set(fdb.collection("events").doc(uid()),{type:"helppay",helper:h.id,hname:h.name,hphone:h.phone||"",amount:a,note:(o.note||"").trim(),by:meId,ts:Date.now()});
+   try{await b.commit()}catch(e){alert("Could not save: "+e.message)}
+  });
+ },
  topup(){topupDialog()},
  take(){ask("Take money from pool",[{k:"amount",l:"Amount (₹)",t:"number"},...purposeFields],o=>{const a=num(o.amount);if(a)save({id:uid(),type:"take",member:meId,amount:a,purpose:pur(o),spent:0,rets:[],ts:Date.now()})})},
  settle(id){const t=events.find(e=>e.id===id);ask("Settle: "+t.purpose,[{k:"spent",l:`Total spent so far, enter the full original amount (shown as ${inr(t.amount)})`,t:"number",v:t.spent||0}].concat(t.src==="transfer"?[]:[{k:"ret",l:"Return to pool now (₹, 0 to keep the rest)",t:"number",v:0}]),o=>{const s=num(o.spent),r=num(o.ret);const p={spent:s};if(r>0){p.rets=[...rets(t),{amt:r,s:"pending",ts:Date.now()}];members.filter(m=>m.role==="mother").forEach(m=>notify(m.id,mem(meId).name+" returned money. Please confirm."))}patch(id,p)})},
@@ -225,7 +243,7 @@ function borrowed(){
 function people(){return `<h2>Family members</h2>${members.map(m=>`<div class="card item"><b>${esc(m.name)}</b><span><span class="tag">${m.role}</span> ${role()==="father"?`<button class="s" onclick="A.resetPw('${m.id}')">Reset password</button>`:""}</span></div>`).join("")||'<div class="card mu">Add yourself and your family to start.</div>'}${role()==="father"?'<button class="p" onclick="A.addMember()">+ Add member</button>':""}
   <p class="mu">Alerts appear inside the app under "Needs attention" for the selected person. Everyone sees the same live data.</p>`}
 const ym=t=>{const d=new Date(t);return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")};
-let rm=ym(Date.now());
+let rm=ym(Date.now()),hm=ym(Date.now()),helpers=[],attend=[];
 const mlabel=()=>new Date(rm+"-01T00:00:00").toLocaleDateString("en-IN",{month:"long",year:"numeric"});
 function repData(){
   const T=by("take").filter(t=>ym(t.ts)===rm),B=by("borrow").filter(b=>ym(b.ts)===rm);
@@ -246,6 +264,7 @@ const closedEv=e=>{
   if(e.type==="take")return Math.abs(hand(e))<1e-9&&rets(e).every(x=>x.s!=="pending");
   if(e.type==="request")return e.status!=="open";
   if(e.type==="peer")return e.status!=="open";
+  if(e.type==="helppay")return true;
   if(e.type==="borrow")return owed(e)<=1e-9;
   return false;
 };
@@ -310,7 +329,7 @@ function topupDialog(reqId,need){
   q("#ts").onchange=()=>{q("#tso").style.display=q("#ts").value==="Other"?"":"none"};
   q("#tall").onchange=()=>{qa(".rc").forEach(c=>c.checked=q("#tall").checked);split()};
   qa(".rc").forEach(c=>c.onchange=()=>{if(!c.checked)amt(c).value="";upd()});
-  qa(".ra").forEach(a=>a.oninput=()=>{const c=q(`.rc[data-id="${a.dataset.id}"]`);if(num(a.value)>0)c.checked=true;upd()});
+  qa(".ra").forEach(a=>a.oninput=()=>{const c=q(`.rc[data-id="${a.dataset.id}"]`);if(num(a.value)>0)c.checked=true;q("#tt").value=Math.round((sum(sel(),c=>num(amt(c).value))+num(q("#tk").value))*100)/100;upd()});
   q("#tt").oninput=q("#tk").oninput=upd;
   q("#tsplit").onclick=split;
   q("#tsave").onclick=()=>{
@@ -349,13 +368,29 @@ function tbl(h,r,f){
 }
 function ledgers(){
   const inM=e=>ym(e.ts)===rm,asc=(a,b)=>a.ts-b.ts;
-  const T=by("take").filter(inM).sort(asc),U=by("topup").filter(inM).sort(asc),B=by("borrow").filter(inM).sort(asc);
+  const T=by("take").filter(inM).sort(asc),U=by("topup").filter(inM).sort(asc),B=by("borrow").filter(inM).sort(asc),H=by("helppay").filter(inM).sort(asc);
   const ret=t=>sum(rets(t).filter(r=>r.s==="confirmed"),r=>r.amt);
   const all=poolRows(),before=all.filter(r=>ym(r.ts)<rm),mine=all.filter(inM),open=before.length?before[before.length-1].bal:0;
   return `<h2>Ledger: taken, spent and in hand</h2>`+tbl(["Date","Person","Purpose","Taken","Spent","In hand"],T.map(t=>[dt(t.ts),mem(t.member).name,ptxt(t),inr(t.amount),inr(t.spent),inr(hand(t))]),["","","Total",inr(sum(T.filter(poolTk),t=>t.amount)),inr(sum(T,t=>t.spent)),inr(sum(T,hand))])
   +`<h2>Ledger: money added</h2>`+tbl(["Date","From","Given to","Source","Amount","Father kept","Status"],U.map(x=>[dt(x.ts),mem(x.by).name,x.to?mem(x.to).name:"-",x.source||"-",inr(x.amount),x.kept?inr(x.kept):"-",x.status]),["","","","Total confirmed",inr(sum(U.filter(x=>x.status==="confirmed"),x=>x.amount)),"",""])
   +`<h2>Ledger: pool balance</h2>`+tbl(["Date","Entry","Details","Money in","Money out","Balance"],[["","Opening balance","","","",inr(open)],...mine.map(r=>[dt(r.ts),r.t,r.d,r.in?inr(r.in):"",r.out?inr(r.out):"",inr(r.bal)])])
-  +`<h2>Ledger: borrowing</h2>`+tbl(["Date","Person","From","Purpose","Borrowed","Repaid","Owed"],B.map(b=>[dt(b.ts),mem(b.member).name,b.source,b.reason,inr(b.amount),inr(b.repaid),inr(owed(b))]),["","","","Total",inr(sum(B,b=>b.amount)),inr(sum(B,b=>b.repaid)),inr(sum(B,owed))]);
+  +`<h2>Ledger: borrowing</h2>`+tbl(["Date","Person","From","Purpose","Borrowed","Repaid","Owed"],B.map(b=>[dt(b.ts),mem(b.member).name,b.source,b.reason,inr(b.amount),inr(b.repaid),inr(owed(b))]),["","","","Total",inr(sum(B,b=>b.amount)),inr(sum(B,b=>b.repaid)),inr(sum(B,owed))])
+  +`<h2>Ledger: money given to house help</h2>`+tbl(["Date","House help","Phone","Amount","Note"],H.map(x=>[dt(x.ts),x.hname,x.hphone||"",inr(x.amount),x.note||""]),["","","Total",inr(sum(H,x=>x.amount)),""])
+  +`<h2>House help attendance</h2>`+tbl(["House help","Present","Half day","Absent"],helpers.map(h=>{const d=(attend.find(a=>a.id===h.id+"_"+rm)||{}).days||{},v=Object.values(d);return[h.name,v.filter(z=>z==="P").length,v.filter(z=>z==="H").length,v.filter(z=>z==="A").length]}));
+}
+function househelp(){
+  const [y,mo]=hm.split("-").map(Number),days=new Date(y,mo,0).getDate(),tn=ym(Date.now())===hm?new Date().getDate():0;
+  const lab=new Date(y,mo-1,1).toLocaleDateString("en-IN",{month:"long",year:"numeric"});
+  const cnt=(d,v)=>Object.values(d).filter(x=>x===v).length;
+  const rows=helpers.map(h=>{const d=(attend.find(a=>a.id===h.id+"_"+hm)||{}).days||{};
+    return `<tr><td style="white-space:nowrap"><b>${esc(h.name)}</b></td>${Array.from({length:days},(_,i)=>{const n=i+1,v=d[n]||"";return `<td style="padding:2px"><button class="s ${v==="P"?"ok":v==="A"?"bad":v==="H"?"pend":""}" style="min-width:30px;padding:4px 0;${n===tn?"border-color:var(--tx)":""}" onclick="A.mark('${h.id}',${n})">${v||"·"}</button></td>`}).join("")}<td>${cnt(d,"P")}</td><td>${cnt(d,"H")}</td><td>${cnt(d,"A")}</td></tr>`}).join("");
+  const pays=by("helppay").filter(x=>ym(x.ts)===hm).sort((a,b)=>a.ts-b.ts);
+  return `<div class="row"><input type="month" value="${hm}" style="width:auto" onchange="hm=this.value||hm;draw()"><button class="p" onclick="A.addHelper()">+ Add house help</button><button onclick="A.payHelper()">Money given to house help</button></div>
+  <h2>Attendance: ${esc(lab)}</h2>
+  <p class="mu">Tap a day to change it: P = present, A = absent, H = half day, · = not marked.</p>
+  ${helpers.length?`<div class="card tw"><table><tr><th>Name</th>${Array.from({length:days},(_,i)=>`<th style="padding:2px;text-align:center">${i+1}</th>`).join("")}<th>P</th><th>H</th><th>A</th></tr>${rows}</table></div>`:'<div class="card mu">No house help added yet. Tap "+ Add house help".</div>'}
+  <h2>House helps</h2>${helpers.map(h=>`<div class="card item"><span><b>${esc(h.name)}</b>${h.phone?`<br><span class="mu">${esc(h.phone)}</span>`:""}</span><button class="s" onclick="A.rmHelper('${h.id}')">Remove</button></div>`).join("")||'<div class="card mu">None.</div>'}
+  <h2>Money given to house help: ${esc(lab)}</h2>${tbl(["Date","House help","Amount","Note"],pays.map(x=>[dt(x.ts),x.hname,inr(x.amount),x.note||""]),["","Total",inr(sum(pays,x=>x.amount)),""])}`;
 }
 function report(){
   const d=repData(),rows=o=>Object.entries(o).map(([k,v])=>`<tr><td>${esc(k)}</td><td>${inr(v)}</td></tr>`).join("")||'<tr><td class="mu">None</td><td></td></tr>';
@@ -369,9 +404,10 @@ function draw(){
   if(!meId||!members.find(m=>m.id===meId)){memberLogin();return}
   const n=inbox().length;
   if(tab==="rep"&&role()!=="father")tab="home";
+  if(tab==="hh"&&role()!=="mother")tab="home";
   $("#who").innerHTML=`<span class="mu">${esc(mem(meId).name)}</span> <button class="s" onclick="A.changePw()">Password</button> <button class="s" onclick="setMe('')">Log out</button>`;
-  const T=[["home","Home"+(n?`<span class="badge">${n}</span>`:"")],["exp","Expenses"],["bor","Borrowed"],["rep","Report"],["ppl","People"]].filter(t=>t[0]!=="rep"||role()==="father");
-  const body=({home,exp:expenses,bor:borrowed,rep:report,ppl:people}[tab])();
+  const T=[["home","Home"+(n?`<span class="badge">${n}</span>`:"")],["exp","Expenses"],["bor","Borrowed"],["hh","House help"],["rep","Report"],["ppl","People"]].filter(t=>(t[0]!=="rep"||role()==="father")&&(t[0]!=="hh"||role()==="mother"));
+  const body=({home,exp:expenses,bor:borrowed,hh:househelp,rep:report,ppl:people}[tab])();
   $("#app").innerHTML=`<div class="tabs">${T.map(t=>`<button class="${tab===t[0]?"on":""}" onclick="tab='${t[0]}';draw()">${t[1]}</button>`).join("")}</div>${body}`;
 }
 const ntfy=(topic,msg)=>fetch("https://ntfy.sh/"+topic,{method:"POST",body:msg,headers:{Title:"Family Wallet"}}).catch(()=>{});
@@ -413,9 +449,11 @@ else{
   firebase.initializeApp(FB);fbAuth=firebase.auth();fdb=firebase.firestore();
   fbAuth.onAuthStateChanged(u=>{
     unsub.forEach(f=>f());unsub=[];
-    if(!u){members=[];events=[];loginView();return}
+    if(!u){members=[];events=[];helpers=[];attend=[];loginView();return}
     unsub.push(fdb.collection("members").onSnapshot(q=>{members=q.docs.map(d=>({id:d.id,...d.data()}));draw()},dberr));
     unsub.push(fdb.collection("events").onSnapshot(q=>{events=q.docs.map(d=>({id:d.id,...d.data()}));draw()},dberr));
+    unsub.push(fdb.collection("helpers").onSnapshot(q=>{helpers=q.docs.map(d=>({id:d.id,...d.data()}));draw()},dberr));
+    unsub.push(fdb.collection("attendance").onSnapshot(q=>{attend=q.docs.map(d=>({id:d.id,...d.data()}));draw()},dberr));
   });
 }
 if("serviceWorker"in navigator)navigator.serviceWorker.register("sw.js").catch(()=>{});
