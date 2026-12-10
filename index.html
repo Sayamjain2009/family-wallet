@@ -124,7 +124,7 @@ const A={
     if(g<=0)return;
     const have=poolOf(events);
     if(have<g-1e-9){
-      if(role()==="father"){setTimeout(()=>topupDialog(id,g-have),60);return}
+      if(role()==="father"){setTimeout(()=>topupDialog(id,g-have,g),60);return}
       return alert("There is not enough money in the pool. The pool has "+inr(have)+". Father needs to add money first.");
     }
     const E=i=>fdb.collection("events").doc(i);
@@ -305,7 +305,7 @@ async function transfer(r,g){
     if(def>1e-9)members.filter(m=>(m.role==="father"||m.role==="mother")&&m.id!==Y).forEach(m=>notify(m.id,mem(Y).name+" gave "+mem(X).name+" money and needs to be paid back. Open Family Wallet."));
   }catch(e){alert(e.message)}
 }
-function topupDialog(reqId,need){
+function topupDialog(reqId,need,ap){
   const rec=members.filter(m=>m.role!=="father").sort((a,b)=>(b.role==="mother")-(a.role==="mother"));
   if(!rec.length)return alert("Add the other family members first (People tab).");
   const f=$("#f"),d=$("#dlg"),q=s=>f.querySelector(s),qa=s=>[...f.querySelectorAll(s)];
@@ -314,11 +314,11 @@ function topupDialog(reqId,need){
   <input id="tso" placeholder="Write the source" style="display:none;margin-top:6px">
   <label>Total amount received (₹)</label><input id="tt" type="number" min="0" step="any">
   <label>Amount Father keeps with himself (₹, 0 if none)</label><input id="tk" type="number" min="0" step="any" value="0">
-  <label>Give to</label>
+  <div id="tgive"><label>Give to</label>
   <label style="display:flex;gap:8px;align-items:center;color:var(--tx);margin:4px 0"><input id="tall" type="checkbox" style="width:auto"> Give to all (split equally)</label>
   ${rec.map(m=>`<div class="row" style="align-items:center;margin:4px 0"><label style="display:flex;gap:8px;align-items:center;margin:0;color:var(--tx);flex:1"><input class="rc" type="checkbox" data-id="${m.id}" style="width:auto"> ${esc(m.name)}</label><input class="ra" data-id="${m.id}" type="number" min="0" step="any" placeholder="₹" style="width:110px"></div>`).join("")}
   <div class="row"><button type="button" class="s" id="tsplit">Split equally among selected</button></div>
-  <p class="mu" id="tsum"></p>
+  <p class="mu" id="tsum"></p></div>
   <label>Note (optional)</label><input id="tn">
   <p class="bad" id="terr"></p>
   <div class="row"><button type="button" class="p" id="tsave">Save</button><button value="x">Cancel</button></div>`;
@@ -336,6 +336,18 @@ function topupDialog(reqId,need){
     const err=m=>{q("#terr").textContent=m},t=num(q("#tt").value),k=num(q("#tk").value);
     if(!t)return err("Enter the total amount.");
     if(k>t)return err("The amount kept cannot be more than the total.");
+    const rq=reqId?events.find(e=>e.id===reqId):null;
+    if(rq){
+      if(rq.status!=="open")return err("This request was already handled.");
+      const ap2=Number(q("#tsave").dataset.ap)||rq.amount,given=t-k,have=poolOf(events);
+      if(have+given<ap2-1e-9)return err("Not enough. The total must be at least "+inr(ap2-have+k)+".");
+      const src2=q("#ts").value==="Other"&&q("#tso").value.trim()?q("#tso").value.trim():q("#ts").value,E=i=>fdb.collection("events").doc(i),b=fdb.batch(),now=Date.now();
+      if(given>1e-9)b.set(E(uid()),{type:"topup",amount:given,kept:k,total:t,group:uid(),source:src2,to:rq.from,by:meId,note:q("#tn").value.trim(),status:"confirmed",ts:now});
+      b.set(E(uid()),{type:"take",member:rq.from,amount:ap2,purpose:rq.reason,spent:0,rets:[],ts:now+1});
+      b.update(E(reqId),{status:"done",approvedBy:meId,approvedAmt:ap2});
+      b.commit().then(()=>{notify(rq.from,mem(meId).name+" approved "+inr(ap2)+(ap2<rq.amount?" of your "+inr(rq.amount)+" request.":".")+" It is now in your hand.");d.close()}).catch(e=>err("Could not save: "+e.message));
+      return;
+    }
     const parts=sel().map(c=>({id:c.dataset.id,amt:num(amt(c).value)}));
     if(!parts.length)return err("Choose at least one person to give money to.");
     if(parts.some(p=>p.amt<=0))return err("Enter an amount for every selected person.");
@@ -345,7 +357,14 @@ function topupDialog(reqId,need){
     d.close();
   };
   const req=reqId?events.find(e=>e.id===reqId):null;
-  if(req){q("#tt").value=need||req.amount;q("#tn").value=req.reason||"";const c0=q(`.rc[data-id="${req.from}"]`);if(c0){c0.checked=true;amt(c0).value=need||req.amount}q("h2").textContent="Add money for "+mem(req.from).name+"'s request";q("h2").insertAdjacentHTML("afterend",''+(need?'<p class="bad">The pool does not have enough. Add at least '+inr(need)+' more.</p>':'')+'<p class="mu">After the person you give it to confirms receipt, come back and tap Approve on this request.</p>')}
+  if(req){
+    const ap2=ap||req.amount,nd=need!=null?need:Math.max(0,ap2-poolOf(events));
+    q("#tgive").style.display="none";
+    q("#tt").value=nd>0?nd:ap2;q("#tn").value=req.reason||"";
+    q("#tsave").dataset.ap=ap2;
+    q("h2").textContent="Add money for "+mem(req.from).name+"'s request";
+    q("h2").insertAdjacentHTML("afterend",`<p class="mu">This money goes straight to ${esc(mem(req.from).name)}, and the request is approved for ${inr(ap2)}. The pool has ${inr(poolOf(events))}${nd>0?`, so add at least ${inr(nd)}`:""}.</p>`);
+  }
   f.onsubmit=null;upd();d.showModal();
 }
 function poolRows(){
