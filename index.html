@@ -150,13 +150,14 @@ const A={
  },
  give(id){
   const r=events.find(e=>e.id===id);if(!r||r.status!=="open")return;
-  const mine=handOf(meId);
-  if(mine<=0)return alert("You have no money in hand to give.");
-  ask("Give money to "+mem(r.from).name,[{k:"g",l:mem(r.from).name+" asked for "+inr(r.amount)+". You have "+inr(mine)+" in hand. Amount to give (enter the full original amount)",t:"number",v:Math.min(mine,r.amount)}],async o=>{
+  const mine=Math.max(0,handOf(meId)),max=Math.min(mine,r.amount),X=mem(r.from).name;
+  if(max<=1e-9){
+    if(confirm(X+" asked you for "+inr(r.amount)+" ("+r.reason+").\nYou have no money in hand to give, so the full "+inr(r.amount)+" will be requested from Father and Mother for "+X+".\n\nAccept?"))transfer(r,0);
+    return;
+  }
+  ask("Accept request from "+X,[{k:"g",l:X+" asked for "+inr(r.amount)+". You have "+inr(mine)+" in hand. Amount to give from your hand (enter the full original amount, at most "+max+"). Whatever is not covered is requested from Father and Mother for "+X+".",t:"number",v:max}],async o=>{
     const g=num(o.g);
-    if(g<=0)return;
-    if(g>mine+1e-9)return alert("You do not have that much in hand.");
-    if(g>r.amount+1e-9)return alert("That is more than was asked.");
+    if(g>max+1e-9)return alert("You can give at most "+inr(max)+" from your hand.");
     await transfer(r,g);
   });
  },
@@ -186,7 +187,7 @@ function inbox(){
     by("take").forEach(t=>rets(t).forEach((x,i)=>x.s==="pending"&&L.push(`<div class="item"><span>${esc(mem(t.member).name)} returned ${inr(x.amt)}</span><span><button class="s p" onclick="A.confirmRet('${t.id}',${i},'confirmed')">Confirm</button> <button class="s" onclick="A.confirmRet('${t.id}',${i},'disputed')">Dispute</button></span></div>`)));
   }
   if(r==="father"||r==="mother")by("request").filter(x=>x.status==="open"&&x.from!==meId).forEach(x=>L.push(`<div class="item"><span>🔔 ${esc(mem(x.from).name)} requests ${inr(x.amount)}: ${esc(x.reason)}${pool()<x.amount-1e-9?`<br><span class="bad">The pool has only ${inr(pool())}. Father needs to add money.</span>`:""}</span><span><button class="s p" onclick="A.approveReq('${x.id}')">Approve</button>${r==="father"?` <button class="s" onclick="topupDialog('${x.id}')">Add money</button>`:""} <button class="s" onclick="A.declineReq('${x.id}')">Decline</button></span></div>`));
-  by("peer").filter(x=>x.status==="open"&&x.from!==meId&&(x.to===meId||x.to==="all")&&!(x.declinedBy||[]).includes(meId)).forEach(x=>{const h=handOf(meId);L.push(`<div class="item"><span>🤝 ${esc(mem(x.from).name)} asks you for ${inr(x.amount)}: ${esc(x.reason)}<br><span class="mu">You have ${inr(h)} in hand${h>0&&h<x.amount?`. If you give ${inr(h)}, the remaining ${inr(x.amount-h)} goes to Father and Mother.`:""}</span></span><span>${h>0?`<button class="s p" onclick="A.give('${x.id}')">Give</button> `:""}<button class="s" onclick="A.declinePeer('${x.id}')">Decline</button></span></div>`)});
+  by("peer").filter(x=>x.status==="open"&&x.from!==meId&&(x.to===meId||x.to==="all")&&!(x.declinedBy||[]).includes(meId)).forEach(x=>{const h=handOf(meId);L.push(`<div class="item"><span>🤝 ${esc(mem(x.from).name)} asks you for ${inr(x.amount)}: ${esc(x.reason)}<br><span class="mu">You have ${inr(h)} in hand. If you accept, you give ${inr(Math.min(Math.max(h,0),x.amount))} from your hand${x.amount-Math.min(Math.max(h,0),x.amount)>1e-9?` and ${inr(x.amount-Math.min(Math.max(h,0),x.amount))} is requested from Father and Mother for ${esc(mem(x.from).name)}`:""}.</span></span><span><button class="s p" onclick="A.give('${x.id}')">Accept</button> <button class="s" onclick="A.declinePeer('${x.id}')">Decline</button></span></div>`)});
   if(r==="father"){
     by("topup").filter(x=>x.status==="disputed").forEach(x=>L.push(`<div class="item"><span class="bad">Disputed top-up ${inr(x.amount)} (${dt(x.ts)}), please check with mother</span><span><button class="s p" onclick="A.confirmTop('${x.id}','pending')">Solved</button> <button class="s" onclick="if(confirm('Cancel this top-up? It will not count in the pool.'))A.confirmTop('${x.id}','cancelled')">By mistake</button></span></div>`));
   }
@@ -272,16 +273,16 @@ async function transfer(r,g){
       const sn=await tx.get(E(r.id));
       if(!sn.exists||sn.data().status!=="open")throw new Error("This request was already handled.");
       let left=g;
-      mine.forEach(t=>{
+      if(g>1e-9)mine.forEach(t=>{
         if(left<=1e-9)return;
         const x=Math.min(hand(t),left);left-=x;
         tx.update(E(t.id),{gave:(t.gave||0)+x,gnote:(t.gnote?t.gnote+"; ":"")+"gave "+inr(x)+" to "+mem(X).name});
       });
-      tx.set(E(uid()),{type:"take",member:X,amount:g,purpose:r.reason,spent:0,rets:[],src:"transfer",from:Y,ts:now});
+      if(g>1e-9)tx.set(E(uid()),{type:"take",member:X,amount:g,purpose:r.reason,spent:0,rets:[],src:"transfer",from:Y,ts:now});
       tx.update(E(r.id),{status:"done",gaveAmt:g,gaveBy:Y});
-      if(def>1e-9)tx.set(E(uid()),{type:"request",from:X,amount:def,reason:"For "+mem(X).name+": short by "+inr(def)+" after "+mem(Y).name+" gave "+inr(g)+". "+(r.reason||""),status:"open",ts:now+1});
+      if(def>1e-9)tx.set(E(uid()),{type:"request",from:X,amount:def,reason:"For "+mem(X).name+": "+(g>1e-9?"short by "+inr(def)+" after "+mem(Y).name+" gave "+inr(g):mem(Y).name+" accepted but had no money in hand")+". "+(r.reason||""),status:"open",ts:now+1});
     });
-    notify(X,mem(Y).name+" gave you money.");
+    notify(X,g>1e-9?mem(Y).name+" gave you money.":mem(Y).name+" accepted your request. Father and Mother were asked for the money.");
     if(def>1e-9)members.filter(m=>(m.role==="father"||m.role==="mother")&&m.id!==X).forEach(m=>notify(m.id,mem(X).name+" still needs money. Open Family Wallet."));
   }catch(e){alert(e.message)}
 }
