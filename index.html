@@ -51,6 +51,7 @@ const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&
 const DIV=10; // every amount is shown divided by this
 const inr=n=>"₹"+(Number(n||0)/DIV).toLocaleString("en-IN",{maximumFractionDigits:2});
 const dt=t=>new Date(t).toLocaleDateString("en-IN",{day:"numeric",month:"short"});
+const cdf=d=>d?d.split("-").reverse().join("-"):"-";
 let members=[],events=[],tab="home",meId="",col=null,mcol=null,fmem="all";
 try{meId=localStorage.getItem("fw_me")||""}catch(e){}
 const mem=id=>members.find(m=>m.id===id)||{name:"?",role:"member"};
@@ -227,7 +228,7 @@ window.A=A;
 // ---- views
 function inbox(){
   const r=role(),L=[];
-  by("topup").filter(x=>x.status==="pending"&&(x.to?x.to===meId:r==="mother")).forEach(x=>L.push(`<div class="item"><span>Confirm ${inr(x.amount)} received from ${esc(mem(x.by).name)}${x.source?" ("+esc(x.source)+")":""}</span><span><button class="s p" onclick="A.confirmTop('${x.id}','confirmed')">Confirm</button> <button class="s" onclick="A.confirmTop('${x.id}','disputed')">Dispute</button></span></div>`));
+  by("topup").filter(x=>x.status==="pending"&&(x.to?x.to===meId:r==="mother")).forEach(x=>L.push(`<div class="item"><span>Confirm ${inr(x.amount)} received from ${esc(mem(x.by).name)}${x.source?" ("+esc(x.source)+")":""}${x.cdate?" · commitment date "+cdf(x.cdate):""}</span><span><button class="s p" onclick="A.confirmTop('${x.id}','confirmed')">Confirm</button> <button class="s" onclick="A.confirmTop('${x.id}','disputed')">Dispute</button></span></div>`));
   if(r==="mother"){
     by("take").forEach(t=>rets(t).forEach((x,i)=>x.s==="pending"&&L.push(`<div class="item"><span>${esc(mem(t.member).name)} returned ${inr(x.amt)}</span><span><button class="s p" onclick="A.confirmRet('${t.id}',${i},'confirmed')">Confirm</button> <button class="s" onclick="A.confirmRet('${t.id}',${i},'disputed')">Dispute</button></span></div>`)));
   }
@@ -260,7 +261,7 @@ function expenses(){
   const foot=(F?["",""]:[""]).concat(["Total",inr(tk),inr(sum(ts,t=>t.spent)),inr(sum(ts,hand))]);
   return (F?`<select onchange="fmem=this.value;draw()"><option value="all">Everyone</option>${members.map(m=>`<option value="${m.id}" ${fmem===m.id?"selected":""}>${esc(m.name)}</option>`).join("")}</select>`:"")
    +`<h2>${F?"Every entry":"My entries"}</h2>`+tbl(head,rows,foot)
-   +(F?`<h2>Top-ups</h2>${by("carry").map(x=>`<div class="card item"><span>${esc(x.note||"Balance carried forward from cleared months")}</span><b>${inr(x.amount)}</b></div>`).join("")}${by("topup").map(x=>`<div class="card item"><span>${inr(x.amount)} added ${dt(x.ts)}${x.source?` · from ${esc(x.source)}`:""}${x.to?` · given to ${esc(mem(x.to).name)}`:""}${x.kept?` · Father kept ${inr(x.kept)}`:""} ${esc(x.note)}</span><span class="tag ${x.status==="confirmed"?"ok":x.status==="pending"?"pend":"bad"}">${x.status}</span></div>`).join("")||'<div class="card mu">None yet.</div>'}`:"");
+   +(F?`<h2>Top-ups</h2>${by("carry").map(x=>`<div class="card item"><span>${esc(x.note||"Balance carried forward from cleared months")}</span><b>${inr(x.amount)}</b></div>`).join("")}${by("topup").map(x=>`<div class="card item"><span>${inr(x.amount)} added ${dt(x.ts)}${x.source?` · from ${esc(x.source)}`:""}${x.cdate?` · commitment date ${cdf(x.cdate)}`:""}${x.to?` · given to ${esc(mem(x.to).name)}`:""}${x.kept?` · Father kept ${inr(x.kept)}`:""} ${esc(x.note)}</span><span class="tag ${x.status==="confirmed"?"ok":x.status==="pending"?"pend":"bad"}">${x.status}</span></div>`).join("")||'<div class="card mu">None yet.</div>'}`:"");
 }
 function borrowed(){
   const B=by("borrow").filter(b=>role()==="father"||b.member===meId),src={};B.forEach(b=>src[b.source]=(src[b.source]||0)+owed(b));
@@ -346,6 +347,7 @@ function topupDialog(reqId,need,ap){
   ${rec.map(m=>`<div class="row" style="align-items:center;margin:4px 0"><label style="display:flex;gap:8px;align-items:center;margin:0;color:var(--tx);flex:1"><input class="rc" type="checkbox" data-id="${m.id}" style="width:auto"> ${esc(m.name)}</label><input class="ra" data-id="${m.id}" type="number" min="0" step="any" placeholder="₹" style="width:110px"></div>`).join("")}
   <div class="row"><button type="button" class="s" id="tsplit">Split equally among selected</button></div>
   <p class="mu" id="tsum"></p></div>
+  <label>Commitment date (the date the amount will be received)</label><input id="tcd" type="date" value="${today0()}" required>
   <label>Note (optional)</label><input id="tn">
   <p class="bad" id="terr"></p>
   <div class="row"><button type="button" class="p" id="tsave">Save</button><button value="x">Cancel</button></div>`;
@@ -363,13 +365,15 @@ function topupDialog(reqId,need,ap){
     const err=m=>{q("#terr").textContent=m},t=num(q("#tt").value),k=num(q("#tk").value);
     if(!t)return err("Enter the total amount.");
     if(k>t)return err("The amount kept cannot be more than the total.");
+    const cd=q("#tcd").value;
+    if(!cd)return err("Choose the commitment date.");
     const rq=reqId?events.find(e=>e.id===reqId):null;
     if(rq){
       if(rq.status!=="open")return err("This request was already handled.");
       const ap2=Number(q("#tsave").dataset.ap)||rq.amount,given=t-k,have=poolOf(events);
       if(have+given<ap2-1e-9)return err("Not enough. The total must be at least "+inr(ap2-have+k)+".");
       const src2=q("#ts").value==="Other"&&q("#tso").value.trim()?q("#tso").value.trim():q("#ts").value,E=i=>fdb.collection("events").doc(i),b=fdb.batch(),now=Date.now();
-      if(given>1e-9)b.set(E(uid()),{type:"topup",amount:given,kept:k,total:t,group:uid(),source:src2,to:rq.from,by:meId,note:q("#tn").value.trim(),status:"confirmed",ts:now});
+      if(given>1e-9)b.set(E(uid()),{type:"topup",amount:given,kept:k,total:t,group:uid(),source:src2,cdate:cd,to:rq.from,by:meId,note:q("#tn").value.trim(),status:"confirmed",ts:now});
       b.set(E(uid()),{type:"take",member:rq.from,amount:ap2,purpose:rq.reason,spent:0,rets:[],ts:now+1});
       b.update(E(reqId),{status:"done",approvedBy:meId,approvedAmt:ap2});
       b.commit().then(()=>{notify(rq.from,mem(meId).name+" approved "+inr(ap2)+(ap2<rq.amount?" of your "+inr(rq.amount)+" request.":".")+" It is now in your hand.");d.close()}).catch(e=>err("Could not save: "+e.message));
@@ -380,7 +384,7 @@ function topupDialog(reqId,need,ap){
     if(parts.some(p=>p.amt<=0))return err("Enter an amount for every selected person.");
     if(Math.abs(sum(parts,p=>p.amt)-(t-k))>0.01)return err("The amounts must add up to "+inr(t-k)+" (total minus what Father keeps).");
     const src=q("#ts").value==="Other"&&q("#tso").value.trim()?q("#tso").value.trim():q("#ts").value,gid=uid(),now=Date.now();
-    parts.forEach((p,i)=>{save({id:uid(),type:"topup",amount:p.amt,kept:i===0?k:0,total:i===0?t:0,group:gid,source:src,to:p.id,by:meId,note:q("#tn").value.trim(),status:"pending",ts:now+i});notify(p.id,mem(meId).name+" added money for you. Please confirm you received it.")});
+    parts.forEach((p,i)=>{save({id:uid(),type:"topup",amount:p.amt,kept:i===0?k:0,total:i===0?t:0,group:gid,source:src,cdate:cd,to:p.id,by:meId,note:q("#tn").value.trim(),status:"pending",ts:now+i});notify(p.id,mem(meId).name+" added money for you (commitment date "+cdf(cd)+"). Please confirm you received it.")});
     d.close();
   };
   const req=reqId?events.find(e=>e.id===reqId):null;
@@ -418,7 +422,7 @@ function ledgers(){
   const ret=t=>sum(rets(t).filter(r=>r.s==="confirmed"),r=>r.amt);
   const all=poolRows(),before=all.filter(r=>ym(r.ts)<rm),mine=all.filter(inM),open=before.length?before[before.length-1].bal:0;
   return `<h2>Ledger: taken, spent and in hand</h2>`+tbl(["Date","Person","Purpose","Taken","Spent","In hand"],T.map(t=>[dt(t.ts),mem(t.member).name,ptxt(t),inr(t.amount),inr(t.spent),inr(hand(t))]),["","","Total",inr(sum(T.filter(poolTk),t=>t.amount)),inr(sum(T,t=>t.spent)),inr(sum(T,hand))])
-  +`<h2>Ledger: money added</h2>`+tbl(["Date","From","Given to","Source","Amount","Father kept","Status"],U.map(x=>[dt(x.ts),mem(x.by).name,x.to?mem(x.to).name:"-",x.source||"-",inr(x.amount),x.kept?inr(x.kept):"-",x.status]),["","","","Total confirmed",inr(sum(U.filter(x=>x.status==="confirmed"),x=>x.amount)),"",""])
+  +`<h2>Ledger: money added</h2>`+tbl(["Date","Commitment date","From","Given to","Source","Amount","Father kept","Status"],U.map(x=>[dt(x.ts),cdf(x.cdate),mem(x.by).name,x.to?mem(x.to).name:"-",x.source||"-",inr(x.amount),x.kept?inr(x.kept):"-",x.status]),["","","","","Total confirmed",inr(sum(U.filter(x=>x.status==="confirmed"),x=>x.amount)),"",""])
   +`<h2>Ledger: pool balance</h2>`+tbl(["Date","Entry","Details","Money in","Money out","Balance"],[["","Opening balance","","","",inr(open)],...mine.map(r=>[dt(r.ts),r.t,r.d,r.in?inr(r.in):"",r.out?inr(r.out):"",inr(r.bal)])])
   +`<h2>Ledger: borrowing</h2>`+tbl(["Date","Person","From","Purpose","Borrowed","Repaid","Owed"],B.map(b=>[dt(b.ts),mem(b.member).name,b.source,b.reason,inr(b.amount),inr(b.repaid),inr(owed(b))]),["","","","Total",inr(sum(B,b=>b.amount)),inr(sum(B,b=>b.repaid)),inr(sum(B,owed))])
   +`<h2>Ledger: money given to house help</h2>`+tbl(["Date","House help","Phone","Amount","Note"],H.map(x=>[dt(x.ts),x.hname,x.hphone||"",inr(x.amount),x.note||""]),["","","Total",inr(sum(H,x=>x.amount)),""])
